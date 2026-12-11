@@ -8,6 +8,10 @@
 #include <pybind11/complex.h>
 #include <iostream>
 #include "../core/base_data.h"
+#ifdef PYATB_ENABLE_CUDA
+#include <memory>
+#include "../cuda/optical_cuda.h"
+#endif
 
 namespace py = pybind11;
 
@@ -79,6 +83,20 @@ public:
     void update_SR_sparse(SparseMatrixXcdC &SR);
 
     void update_rR_sparse(int direction, SparseMatrixXcdC &rR_d);
+
+    bool cuda_available() const noexcept;
+    int cuda_device_count() const;
+    py::list cuda_device_inventory() const;
+    py::array_t<double> cuda_eigenvalues_batch(const MatrixXd &k_direct, int device, int nspin);
+    py::dict cuda_eigenvalues_diagnostics() const;
+    void cuda_begin_response(int device, int nspin, int occupied, double total_k_weight,
+                             int omega_num, double start, double domega, double eta,
+                             bool static_only, int method, bool use_fermi);
+    void cuda_accumulate(const MatrixXd &k_batch);
+    py::dict cuda_finish();
+    py::dict cuda_debug_eigenpairs();
+    py::dict cuda_diagnostics() const;
+    void cuda_abort_response();
 
     void get_Hk(
         const MatrixXd &k_direct_coor, 
@@ -397,6 +415,26 @@ public:
 
 private:
     base_data Base_Data;
+    bool hsr_ready_ = false;
+    bool rr_ready_ = false;
+
+    void require_inactive_cuda_model() const;
+    void invalidate_cuda_model();
+    void invalidate_cuda_position();
+    void expose_matrix_view();
+    void require_layout(bool sparse) const;
+    void require_packed_shape(Eigen::Index rows, Eigen::Index cols) const;
+
+#ifdef PYATB_ENABLE_CUDA
+    std::unique_ptr<pyatb::cuda_optics::Session> cuda_session_;
+    int cuda_device_ = -1;
+    bool cuda_active_ = false;
+    bool cuda_hs_dirty_ = true, cuda_position_dirty_ = true;
+    bool mutable_view_exposed_ = false;
+    pyatb::cuda_optics::EigenvalueDiagnostics cuda_eigenvalue_receipt_;
+    pyatb::cuda_optics::DenseModel make_cuda_model(bool hs, bool positions) const;
+    void bind_cuda_device(int device);
+#endif
 
 };
 

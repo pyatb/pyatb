@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.18)
+project(pyatb_optical_cuda LANGUAGES CXX)
+
+option(PYATB_ENABLE_CUDA "Build the experimental standalone pyATB CUDA optical library" OFF)
+if(NOT PYATB_ENABLE_CUDA)
+    return()
+endif()
+
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 70)
+endif()
+enable_language(CUDA)
+find_package(CUDAToolkit REQUIRED)
+find_package(Threads REQUIRED)
+
+add_library(pyatb_optical_cuda STATIC optical_cuda.cu)
+target_include_directories(pyatb_optical_cuda PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(pyatb_optical_cuda PUBLIC cxx_std_17 cuda_std_17)
+target_link_libraries(pyatb_optical_cuda PUBLIC CUDA::cudart CUDA::cublas CUDA::cusolver Threads::Threads ${CMAKE_DL_LIBS})
+set_target_properties(pyatb_optical_cuda PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+option(PYATB_CUDA_TESTS "Build a standalone CUDA kernel boundary test" OFF)
+if(PYATB_CUDA_TESTS)
+    add_executable(optical_cuda_cutoff_smoke optical_cuda_cutoff_smoke.cu)
+    target_compile_features(optical_cuda_cutoff_smoke PRIVATE cuda_std_17)
+    target_link_libraries(optical_cuda_cutoff_smoke PRIVATE CUDA::cudart)
+endif()

@@ -19,10 +19,10 @@ class tb:
             self.max_kpoint_num = max_kpoint_num
 
         if nspin != 2:
-            self.tb_solver = solver(self.lattice_constant, self.lattice_vector)
+            self.tb_solver = solver(self.lattice_constant, self.lattice_vector, nspin=nspin)
         else:
-            self.tb_solver_up = solver(self.lattice_constant, self.lattice_vector)
-            self.tb_solver_dn = solver(self.lattice_constant, self.lattice_vector)
+            self.tb_solver_up = solver(self.lattice_constant, self.lattice_vector, nspin=nspin)
+            self.tb_solver_dn = solver(self.lattice_constant, self.lattice_vector, nspin=nspin)
 
     def set_solver_HSR(self, HR, SR, isSparse=False):
         self.HSR_iSsparse = isSparse
@@ -67,6 +67,10 @@ class tb:
             raise ValueError('HR and SR mismatch !!')
         if HR_up.basis_num != SR.basis_num or HR_dn.basis_num != SR.basis_num:
             raise ValueError('HR and SR mismatch !!')
+
+        expected_shape = (HR_up.R_num, HR_up.basis_num * (HR_up.basis_num + 1) // 2)
+        if any(matrix.XR.shape != expected_shape for matrix in (HR_up, HR_dn, SR)):
+            raise ValueError('HR and SR must have shape [R, packed upper triangle]')
 
         if isSparse:
             self.tb_solver_up.set_HSR_sparse(HR_up.R_num, HR_up.R_direct_coor, HR_up.basis_num, HR_up.XR, SR.XR)

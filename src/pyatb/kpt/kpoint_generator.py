@@ -1,3 +1,6 @@
+from math import prod
+from numbers import Integral
+
 import numpy as np
 
 class kpoints_in_different_process:
@@ -58,15 +61,28 @@ class string_in_different_process:
             jk = jk + 1
 
 
+def validate_mp_grid(grid, *, name="grid"):
+    message = f"{name} must contain exactly three positive integers"
+    try:
+        divisions = tuple(grid)
+    except TypeError as exc:
+        raise ValueError(message) from exc
+    if len(divisions) != 3 or any(
+            not isinstance(n, Integral) or isinstance(n, bool) or n <= 0 for n in divisions):
+        raise ValueError(message)
+    # Convert integer scalars after validation so the product uses Python ints.
+    return tuple(map(int, divisions))
+
+
 class mp_generator:
-    def __init__(self, max_kpoint_num, k_start, k_vect1, k_vect2, k_vect3, grid):
+    def __init__(self, max_kpoint_num, k_start, k_vect1, k_vect2, k_vect3, grid, *, grid_name="grid"):
         self.max_kpoint_num = max_kpoint_num
         self.k_start = k_start
         self.k_vect1 = k_vect1
         self.k_vect2 = k_vect2
         self.k_vect3 = k_vect3
-        self.grid = grid
-        self.total_kpoint_num = grid[0] * grid[1] * grid[2]
+        self.grid = validate_mp_grid(grid, name=grid_name)
+        self.total_kpoint_num = prod(self.grid)
         self.current_kpoint_num = 0
 
     def __get_kpoint(self):
