@@ -357,6 +357,8 @@ class Optical_Conductivity:
     def __publish_response(self, diagnostic, *, static_only):
         epsilon = self.static_epsilon if static_only else self.dielectric_function
         fp64_path = os.environ.get("PYATB_FP64_OUTPUT_PATH")
+        if fp64_path is not None and Path(fp64_path).suffix != ".npz":
+            raise ValueError(f"PYATB_FP64_OUTPUT_PATH requires a .npz file, got {fp64_path!r}")
         verify_finite = self.__backend == "cuda" or fp64_path
         if verify_finite and not np.isfinite(epsilon).all():
             quantity = "static_chi" if static_only else "chi"

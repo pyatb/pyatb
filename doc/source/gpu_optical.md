@@ -22,7 +22,7 @@ CUDA supports `OPTICAL_CONDUCTIVITY` with `nspin=1`, a positive fixed `occ_band`
 
 CUDA optical output uses a fresh `Out/Optical_Conductivity` directory. After the ranks solve and reduce the response, publishing fails if that directory or the requested FP64 file already exists. A failed solve preserves any existing spectra and FP64 file.
 
-Set `PYATB_FP64_OUTPUT_PATH` to a new file for the full-precision NumPy spectrum. The dynamic arrays are angular frequency in eV (`energy_ev`), optical conductivity (`sigma`, in S/m), susceptibility (`chi`) and relative dielectric function (`epsilon`). The static arrays are `static_chi` and `static_epsilon`. Set `PYATB_OPTICAL_DIAGNOSTICS_DIR` to an existing empty directory for per-rank work, GPU identity and timing records.
+Set `PYATB_FP64_OUTPUT_PATH` to a new file with the suffix `.npz`, such as `Out/Optical_Conductivity/response.npz`, for the full-precision NumPy spectrum on either backend. The dynamic arrays are angular frequency in eV (`energy_ev`), optical conductivity (`sigma`, in S/m), susceptibility (`chi`) and relative dielectric function (`epsilon`). The static arrays are `static_chi` and `static_epsilon`. Set `PYATB_OPTICAL_DIAGNOSTICS_DIR` to an existing empty directory for per-rank work, GPU identity and timing records.
 
 ## Energy-only band structure
 

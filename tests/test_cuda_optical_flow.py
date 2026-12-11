@@ -501,3 +501,30 @@ def test_cuda_publishes_new_fp64_inside_new_output_directory(setup_optical, monk
     with np.load(fp64) as spectra:
         assert spectra["backend"].item() == "cuda"
     assert (output / "dielectric_function_real_part.dat").exists()
+
+
+@pytest.mark.parametrize("backend", ["cpu", "cuda"])
+@pytest.mark.parametrize(("filename", "static"), [
+    ("dielectric_function_real_part.dat", False),
+    ("static_dielectric_function.dat", True),
+    ("plot_optical.py", False),
+])
+def test_fp64_path_rejects_standard_output_names(
+    setup_optical, monkeypatch, backend, filename, static
+):
+    wrapper = SimpleNamespace(
+        get_optical_conductivity=lambda *args: (np.zeros((9, 3)), np.zeros((9, 3))),
+        get_static_dielectric_function=lambda *args: np.zeros(9),
+    )
+    response, root = setup_optical(
+        Comm(), Native(), backend=backend, cpu_wrapper=wrapper if backend == "cpu" else None
+    )
+    output = root / "Optical_Conductivity"
+    path = output / filename
+    monkeypatch.setenv("PYATB_FP64_OUTPUT_PATH", str(path))
+    with pytest.raises(ValueError, match=r"PYATB_FP64_OUTPUT_PATH.*\.npz") as error:
+        response.calculate_optical_conductivity(**params(points=1, static=static))
+    assert str(path) in str(error.value)
+    assert not list(output.glob("*"))
+    if backend == "cuda":
+        assert not output.exists()
