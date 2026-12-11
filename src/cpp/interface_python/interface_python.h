@@ -87,6 +87,8 @@ public:
     bool cuda_available() const noexcept;
     int cuda_device_count() const;
     py::list cuda_device_inventory() const;
+    py::array_t<double> cuda_eigenvalues_batch(const MatrixXd &k_direct, int device, int nspin);
+    py::dict cuda_eigenvalues_diagnostics() const;
     void cuda_begin_response(int device, int nspin, int occupied, double total_k_weight,
                              int omega_num, double start, double domega, double eta,
                              bool static_only, int method, bool use_fermi);
@@ -429,6 +431,7 @@ private:
     bool cuda_active_ = false;
     bool cuda_hs_dirty_ = true, cuda_position_dirty_ = true;
     bool mutable_view_exposed_ = false;
+    pyatb::cuda_optics::EigenvalueDiagnostics cuda_eigenvalue_receipt_;
     pyatb::cuda_optics::DenseModel make_cuda_model(bool hs, bool positions) const;
     void bind_cuda_device(int device);
 #endif

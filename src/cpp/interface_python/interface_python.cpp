@@ -1451,6 +1451,10 @@ PYBIND11_MODULE(interface_python, m, py::mod_gil_not_used())
              "Whether this extension was built with the CUDA optical backend.")
         .def("cuda_device_count", &interface_python::cuda_device_count)
         .def("cuda_device_inventory", &interface_python::cuda_device_inventory)
+        .def("cuda_eigenvalues_batch", &interface_python::cuda_eigenvalues_batch,
+             py::arg("k_direct"), py::kw_only(), py::arg("device"), py::arg("nspin"),
+             "Full-spectrum CUDA eigenvalues E[K,N] in eV. Does not require position matrices.")
+        .def("cuda_eigenvalues_diagnostics", &interface_python::cuda_eigenvalues_diagnostics)
         .def("cuda_begin_response", &interface_python::cuda_begin_response,
              py::arg("device"), py::arg("nspin"), py::arg("occupied"), py::arg("total_k_weight"),
              py::arg("omega_num"), py::arg("start"), py::arg("domega"), py::arg("eta"),

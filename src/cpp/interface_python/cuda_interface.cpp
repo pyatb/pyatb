@@ -22,6 +22,7 @@ void interface_python::invalidate_cuda_model()
 {
 #ifdef PYATB_ENABLE_CUDA
     cuda_hs_dirty_ = cuda_position_dirty_ = true;
+    cuda_eigenvalue_receipt_ = {};
 #endif
 }
 
@@ -198,6 +199,59 @@ void interface_python::bind_cuda_device(int device)
     cuda_device_ = device;
 }
 
+py::array_t<double> interface_python::cuda_eigenvalues_batch(const MatrixXd &k_direct, int device, int nspin)
+{
+    require_inactive_cuda_model();
+    if (nspin != 1) throw std::invalid_argument("CUDA full-spectrum eigenvalues currently require nspin=1");
+    if (!hsr_ready_) throw std::logic_error("CUDA eigenvalues require an H/S model (set HSR)");
+    if (mutable_view_exposed_)
+        throw std::logic_error("mutable matrix view already exposed; use setters on a new solver for CUDA");
+    if (k_direct.cols() != 3) throw std::invalid_argument("CUDA eigenvalue k batch must have shape [K, 3]");
+    if (!k_direct.allFinite()) throw std::invalid_argument("CUDA eigenvalue k batch must be finite");
+    if (device < 0 || (device != cuda_device_ && device >= cuda_device_count()))
+        throw std::invalid_argument("CUDA device is not visible");
+    // Allocate only the caller-visible E array. In an exception it never escapes.
+    py::array_t<double> output({static_cast<py::ssize_t>(k_direct.rows()),
+                                static_cast<py::ssize_t>(Base_Data.basis_num)});
+    cuda_eigenvalue_receipt_ = {};
+    if (k_direct.rows() == 0) return output;
+    std::vector<optics::KPoint> points;
+    points.reserve(static_cast<std::size_t>(k_direct.rows()));
+    for (Eigen::Index row = 0; row < k_direct.rows(); ++row)
+        points.push_back({k_direct(row, 0), k_direct(row, 1), k_direct(row, 2)});
+    bind_cuda_device(device);
+    if (cuda_hs_dirty_) {
+        cuda_session_->prepare_hs(make_cuda_model(true, false));
+        cuda_hs_dirty_ = false;
+    }
+    cuda_eigenvalue_receipt_ = cuda_session_->eigenvalues(points, output.mutable_data());
+    return output;
+}
+
+py::dict interface_python::cuda_eigenvalues_diagnostics() const
+{
+    const auto d = cuda_session_ ? cuda_session_->diagnostics() : optics::Diagnostics{};
+    const auto m = cuda_session_ ? cuda_session_->resident_model() : optics::ResidentModel{};
+    const auto& last = cuda_eigenvalue_receipt_;
+    py::dict result;
+    result["solver_mode"] = last.solved ? "novector" : "none";
+    result["evaluated_kpoints"] = last.evaluated_kpoints;
+    result["result_d2h_bytes"] = last.result_d2h_bytes;
+    result["status_d2h_bytes"] = last.status_d2h_bytes;
+    result["model_uploads"] = d.model_uploads;
+    result["position_uploads"] = m.position_uploads;
+    result["model_fields"] = m.position ? py::make_tuple("h", "s", "r_x", "r_y", "r_z")
+        : m.hs ? py::make_tuple("h", "s") : py::tuple();
+    result["workspace_bytes"] = d.workspace_bytes;
+    result["device_bytes"] = d.device_bytes;
+    result["optical_scratch_bytes"] = m.optical_scratch_bytes;
+    result["h2d_bytes"] = d.h2d_bytes;
+    result["h2d_copies"] = d.h2d_copies;
+    result["visible_device"] = d.visible_device;
+    result["device_uuid"] = d.gpu_uuid;
+    return result;
+}
+
 void interface_python::cuda_begin_response(int device, int nspin, int occupied, double total_k_weight,
                                            int omega_num, double start, double domega, double eta,
                                            bool static_only, int method, bool use_fermi)
@@ -349,6 +403,8 @@ namespace {
 bool interface_python::cuda_available() const noexcept { return false; }
 int interface_python::cuda_device_count() const { return 0; }
 py::list interface_python::cuda_device_inventory() const { cuda_not_built(); }
+py::array_t<double> interface_python::cuda_eigenvalues_batch(const MatrixXd &, int, int) { cuda_not_built(); }
+py::dict interface_python::cuda_eigenvalues_diagnostics() const { cuda_not_built(); }
 void interface_python::cuda_begin_response(int, int, int, double, int, double, double, double,
                                            bool, int, bool) { cuda_not_built(); }
 void interface_python::cuda_accumulate(const MatrixXd &) { cuda_not_built(); }

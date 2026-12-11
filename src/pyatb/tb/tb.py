@@ -19,10 +19,10 @@ class tb:
             self.max_kpoint_num = max_kpoint_num
 
         if nspin != 2:
-            self.tb_solver = solver(self.lattice_constant, self.lattice_vector)
+            self.tb_solver = solver(self.lattice_constant, self.lattice_vector, nspin=nspin)
         else:
-            self.tb_solver_up = solver(self.lattice_constant, self.lattice_vector)
-            self.tb_solver_dn = solver(self.lattice_constant, self.lattice_vector)
+            self.tb_solver_up = solver(self.lattice_constant, self.lattice_vector, nspin=nspin)
+            self.tb_solver_dn = solver(self.lattice_constant, self.lattice_vector, nspin=nspin)
 
     def set_solver_HSR(self, HR, SR, isSparse=False):
         self.HSR_iSsparse = isSparse

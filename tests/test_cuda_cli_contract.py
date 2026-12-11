@@ -28,7 +28,7 @@ def test_cuda_rejects_unsupported_semantics(parameters):
 
 
 @pytest.mark.parametrize(("switches", "reason"), [
-    ({"OPTICAL_CONDUCTIVITY": True, "BAND_STRUCTURE": True}, "unsupported blocks: BAND_STRUCTURE"),
+    ({"OPTICAL_CONDUCTIVITY": True, "BAND_STRUCTURE": True}, "missing parameters for BAND_STRUCTURE"),
     ({"COHP": True}, "unsupported blocks: COHP"),
     ({}, "at least one supported calculation"),
 ])

@@ -1,19 +1,23 @@
 import numpy as np
+from numbers import Integral
+
 from pyatb.interface_python import interface_python as tb_solver_
+from pyatb.io.backend import validate_backend_name, validate_cuda_band_request
 
 class solver:
-    def __init__(self, lattice_constant, lattice_vector):
+    def __init__(self, lattice_constant, lattice_vector, *, nspin=None):
         self.tb_solver = tb_solver_(lattice_constant, lattice_vector)
+        self.nspin = nspin
 
     def set_HSR(self, R_num, R_direct_coor, basis_num, HR, SR):
+        self.tb_solver.set_HSR(R_num, R_direct_coor, basis_num, HR, SR)
         self.R_num = R_num
         self.basis_num = basis_num
-        self.tb_solver.set_HSR(R_num, R_direct_coor, basis_num, HR, SR)
 
     def set_HSR_sparse(self, R_num, R_direct_coor, basis_num, HR, SR):
+        self.tb_solver.set_HSR_sparse(R_num, R_direct_coor, basis_num, HR, SR)
         self.R_num = R_num
         self.basis_num = basis_num
-        self.tb_solver.set_HSR_sparse(R_num, R_direct_coor, basis_num, HR, SR)
 
     def set_rR(self, rR_x, rR_y, rR_z):
         self.tb_solver.set_rR(rR_x, rR_y, rR_z)
@@ -115,7 +119,10 @@ class solver:
         self.tb_solver.get_surface_spectral_fun_by_Tmatrix(direction, coupling_layers, calculate_layer, omega_num, domega, start_omega, eta, iter_max, converged_eps, k_direct_coor, spect_matrix_l, spect_matrix_r)
         return spect_matrix_l, spect_matrix_r
 
-    def diago_H(self, k_direct_coor):
+    def diago_H(self, k_direct_coor, *, backend="cpu", device=None):
+        if backend != "cpu":
+            validate_backend_name(backend)
+            validate_cuda_band_request(self.nspin, wf_collect=True)
         kpoint_num = k_direct_coor.shape[0]
         eigenvectors = np.zeros([kpoint_num, self.basis_num, self.basis_num], dtype=complex)
         eigenvalues = np.zeros([kpoint_num, self.basis_num], dtype=float)
@@ -123,11 +130,14 @@ class solver:
 
         return eigenvectors, eigenvalues
     
-    def diago_H_range(self, k_direct_coor, lower_band_index, upper_band_index):
+    def diago_H_range(self, k_direct_coor, lower_band_index, upper_band_index, *, backend="cpu", device=None):
         """
         lower_band_index and upper_band_index is counting from 1.
         upper_band_index >= lower_band_index
         """
+        if backend != "cpu":
+            validate_backend_name(backend)
+            validate_cuda_band_request(self.nspin, wf_collect=True)
         if lower_band_index <= 0:
             raise ValueError("lower_band_index is counting from 1.")
         
@@ -142,14 +152,19 @@ class solver:
 
         return eigenvectors, eigenvalues
 
-    def diago_H_eigenvaluesOnly(self, k_direct_coor):
+    def diago_H_eigenvaluesOnly(self, k_direct_coor, *, backend="cpu", device=None):
+        if backend != "cpu":
+            validate_backend_name(backend)
+            return self._cuda_band_values(k_direct_coor, device)
         kpoint_num = k_direct_coor.shape[0]
         eigenvalues = np.zeros([kpoint_num, self.basis_num], dtype=float)
         self.tb_solver.diago_H_eigenvaluesOnly(k_direct_coor, eigenvalues)
 
         return eigenvalues
     
-    def diago_H_eigenvaluesOnly_range(self, k_direct_coor, lower_band_index, upper_band_index):
+    def diago_H_eigenvaluesOnly_range(
+        self, k_direct_coor, lower_band_index, upper_band_index, *, backend="cpu", device=None
+    ):
         """
         lower_band_index and upper_band_index is counting from 1.
         upper_band_index >= lower_band_index
@@ -159,6 +174,10 @@ class solver:
         
         if lower_band_index > upper_band_index:
             raise ValueError("lower_band_index need small than upper_band_index.")
+
+        if backend != "cpu":
+            validate_backend_name(backend)
+            return self._cuda_band_values(k_direct_coor, device, (lower_band_index, upper_band_index))
         
         kpoint_num = k_direct_coor.shape[0]
         cal_band_num = upper_band_index - lower_band_index + 1
@@ -166,6 +185,23 @@ class solver:
         self.tb_solver.diago_H_eigenvaluesOnly_range(k_direct_coor, lower_band_index, upper_band_index, eigenvalues)
 
         return eigenvalues
+
+    def _cuda_band_values(self, k_direct_coor, device, band_range=(-1, -1)):
+        basis_num = getattr(self, "basis_num", None)
+        validate_cuda_band_request(self.nspin, band_range=band_range, basis_num=basis_num)
+        # A low-level solver call is rank-local; the caller owns device selection.
+        if not isinstance(device, Integral) or isinstance(device, bool) or device < 0:
+            raise ValueError("CUDA band eigenvalues require an explicit nonnegative device index")
+        if basis_num is None:
+            raise RuntimeError("CUDA band eigenvalues require an accepted H/S model")
+        k_points = np.asarray(k_direct_coor)
+        if k_points.ndim != 2 or k_points.shape[1] != 3:
+            raise ValueError("CUDA band k points must have shape [K,3]")
+        eig = self.tb_solver.cuda_eigenvalues_batch(k_points, device=int(device), nspin=int(self.nspin))
+        if (not isinstance(eig, np.ndarray) or eig.dtype != np.float64
+                or eig.shape != (len(k_points), basis_num) or not np.isfinite(eig).all()):
+            raise RuntimeError("CUDA band solver must return finite FP64 eigenvalues with shape [K,N]")
+        return eig
 
     def get_total_berry_curvature_fermi(self, k_direct_coor, fermi_energy, mode):
         kpoint_num = k_direct_coor.shape[0]

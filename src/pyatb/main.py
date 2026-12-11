@@ -89,6 +89,9 @@ def _main():
     else:
         isSparse = True
 
+    if backend == "cuda" and function_switch["BAND_STRUCTURE"]:
+        validate_backend(backend, INPUT, function_switch, basis_num=HR.basis_num)
+
     if nspin != 2:
         m_tb.set_solver_HSR(HR, SR, isSparse)
     else:
@@ -125,10 +128,10 @@ def _main():
     if function_switch['BAND_STRUCTURE']:
         band_structure_parameters = INPUT['BAND_STRUCTURE']
         wf_collect = band_structure_parameters['wf_collect']
-        cal_BS = Band_Structure(m_tb, wf_collect)
+        cal_BS = Band_Structure(m_tb, wf_collect, backend=backend)
         fermi_energy = input_parameters['fermi_energy']
         cal_BS.calculate_band_structure(fermi_energy=fermi_energy, **band_structure_parameters)
-        if RANK == 0:
+        if RANK == 0 and backend == "cpu":
             cal_BS.print_plot_script()
 
     if function_switch['BANDUNFOLDING']:

@@ -953,6 +953,56 @@ ResidentModel Session::resident_model() const
             ctx.primary.optical_bytes() + (ctx.secondary ? ctx.secondary->optical_bytes() : 0)};
 }
 
+EigenvalueDiagnostics Session::eigenvalues(const std::vector<KPoint>& points, double* output)
+{
+    auto& ctx = *impl_;
+    if (ctx.active) throw std::logic_error("cannot solve eigenvalues during active optical response");
+    if (!ctx.model) throw std::logic_error("prepare CUDA H/S model before solving eigenvalues");
+    if (points.empty()) return {};
+    if (!output) throw std::invalid_argument("missing CUDA eigenvalue result buffer");
+    const Size n = ctx.model->n;
+    const Size result_bytes = product(sizeof(double), product(n, points.size()));
+    const Size status_bytes = product(sizeof(int), points.size());
+    const DeviceGuard guard(ctx.device);
+    if (ctx.secondary) {
+        ctx.diag.d2h_bytes += ctx.secondary->diag.d2h_bytes;
+        ctx.diag.d2h_copies += ctx.secondary->diag.d2h_copies;
+        ctx.secondary.reset();
+        ctx.second_done.reset();
+    }
+    auto& lane = ctx.primary;
+    lane.release_optical();
+    ctx.diag.k_lanes = 1;
+    ctx.diag.profile_enabled = ctx.diag.debug_enabled = false;
+    lane.diag.debug_enabled = false;
+    ctx.prepare_work(lane, FullSolve::values);
+    auto& work = *lane.work;
+    const auto stream = lane.stream.value;
+    int info = 0; // Must outlive the exception-path stream drain below.
+    Size row = 0;
+    try {
+        for (; row < points.size(); ++row) {
+            if (!finite_point(points[row])) throw std::invalid_argument("k coordinates must be finite");
+            assemble_hs_for_k(*ctx.model, work, points[row], stream);
+            solve_full_generalized(lane.solver.value, work);
+            lane.download(&info, work.status.data, sizeof(info), "download Zhegvd info");
+            double* result = output + row * n;
+            lane.download(result, work.energies.data, work.energies.bytes(), "download eigenvalues");
+            check(cudaStreamSynchronize(stream), "complete CUDA eigenvalue row");
+            check_solver_info(info, work.n);
+            if (!std::all_of(result, result + n, [](double value) { return std::isfinite(value); }))
+                throw std::runtime_error("non-finite eigenvalues from Zhegvd");
+        }
+    } catch (const std::exception& e) {
+        ctx.invalidate();
+        throw std::runtime_error("CUDA eigenvalues batch row " + std::to_string(row) + ": " + e.what());
+    } catch (...) {
+        ctx.invalidate();
+        throw;
+    }
+    return {true, points.size(), result_bytes, status_bytes};
+}
+
 void Session::begin(const Request& request)
 {
     auto& ctx = *impl_;

@@ -21,3 +21,9 @@ CUDA_VISIBLE_DEVICES=0,1 PYATB_BACKEND=cuda mpiexec -n 2 pyatb
 CUDA supports `OPTICAL_CONDUCTIVITY` with `nspin=1`, a positive fixed `occ_band`, and `method=1`. It requires aligned H, S and position matrices, positive-definite overlap, a positive occupied-to-empty gap at the evaluated k points, and a right-handed lattice. The same input block with `static_dielectric_only=1` computes the static response. Each MPI rank uses a distinct physical GPU. Failed CUDA requests exit with an error.
 
 Set `PYATB_FP64_OUTPUT_PATH` to a new file for the full-precision NumPy spectrum. The dynamic arrays are angular frequency in eV (`energy_ev`), optical conductivity (`sigma`, in S/m), susceptibility (`chi`) and relative dielectric function (`epsilon`). The static arrays are `static_chi` and `static_epsilon`. Set `PYATB_OPTICAL_DIAGNOSTICS_DIR` to an existing empty directory for per-rank work, GPU identity and timing records.
+
+## Energy-only band structure
+
+With `PYATB_BACKEND=cuda`, `BAND_STRUCTURE` supports `nspin=1`, a numeric Fermi energy in `INPUT_PARAMETERS`, and `wf_collect=0`. Use the default full range or set `band_range 1 N`, where `N` is the basis size. The solver uses H and S with positive-definite overlap. Bands can cross or be degenerate. The output preserves k-point order and repeated coordinates for direct input, paths, and Monkhorst–Pack grids. CUDA writes the usual band files and a `complete.json` marker once all ranks finish. Use a fresh output directory for each CUDA run.
+
+An input may request both ordinary optical response and energy-only band structure. CUDA reuses the same H/S model on each rank across the two calculations.

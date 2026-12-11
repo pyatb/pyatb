@@ -74,6 +74,11 @@ struct DebugEigenpairs {
     std::vector<double> energies;
 };
 
+struct EigenvalueDiagnostics {
+    bool solved = false; // actual NOVECTOR work in the last successful batch
+    std::size_t evaluated_kpoints = 0, result_d2h_bytes = 0, status_d2h_bytes = 0;
+};
+
 struct ResidentModel {
     bool hs = false, position = false;
     std::size_t position_uploads = 0, optical_scratch_bytes = 0;
@@ -100,6 +105,9 @@ public:
     void prepare(const DenseModel& model);
     void prepare_hs(const DenseModel& model);
     void prepare_position(const DenseModel& model);
+    // Output is row-major [number of k rows, N] in eV. The caller owns an
+    // unpublished result buffer, which must be discarded if this throws.
+    EigenvalueDiagnostics eigenvalues(const std::vector<KPoint>& k_direct, double* output);
     ResidentModel resident_model() const;
     void begin(const Request& request);
     void accumulate(const KPoint& k_direct, double weight = 1.0);
