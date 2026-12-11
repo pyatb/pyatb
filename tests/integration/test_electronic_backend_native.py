@@ -18,9 +18,8 @@ from scipy.sparse import csc_matrix
 
 
 BUILD = os.environ.get("PYATB_TEST_ELECTRONIC_NATIVE")
-# No per-case skip is allowed for the explicit installed-wheel verification.
-# Exclude this file from a normal repository collection using the same
-# native-only convention as the separate CUDA binding integration suite.
+# The CPU wheel exercises both its legacy solver and the explicit CUDA
+# refusal. Device numerical tests require the CUDA wheel.
 if BUILD is None:
     pytest.skip("only for the installed-wheel contract; select its explicit mode",
                 allow_module_level=True)
@@ -159,7 +158,7 @@ def test_legacy_cpu_native_hs_only(installed):
 
 
 def test_native_m1_hs_only_handshake(installed):
-    """RED selection: old native CPU is already correct; this asks for new CUDA."""
+    """Both wheel variants preserve CPU energies and report their CUDA capability."""
     obj = new_solver(installed)
     model = general_model()
     set_hs(obj, model, sparse=True)
@@ -168,6 +167,8 @@ def test_native_m1_hs_only_handshake(installed):
     if BUILD == "cpu":
         with pytest.raises(RuntimeError, match=r"(?i)not built with CUDA"):
             gpu_values(obj, K_POINTS)
+        with pytest.raises(RuntimeError, match=r"(?i)not built with CUDA"):
+            diagnostics(obj)
     else:
         actual = gpu_values(obj, K_POINTS)
         assert_values(actual, expected)
@@ -177,6 +178,7 @@ def test_native_m1_hs_only_handshake(installed):
         assert receipt["device_uuid"] == obj.cuda_device_inventory()[0]["uuid"]
 
 
+@pytest.mark.skipif(BUILD != "cuda", reason="requires CUDA-enabled native wheel")
 def test_cuda_crossing_and_exact_degeneracy_without_occupation(installed):
     # Two decoupled levels cross at kx=1/4. H/S are Hermitian and SPD
     # respectively; k=(1/4,0,0) has degenerate zero eigenvalues up to IEEE cos.
@@ -200,6 +202,7 @@ def test_cuda_crossing_and_exact_degeneracy_without_occupation(installed):
     hs_receipt(diagnostics(obj), count=3, basis=2, uploads=2)
 
 
+@pytest.mark.skipif(BUILD != "cuda", reason="requires CUDA-enabled native wheel")
 def test_cuda_empty_repeated_batches_and_model_generations(installed):
     obj = new_solver(installed)
     model = general_model()
@@ -231,6 +234,7 @@ def test_cuda_empty_repeated_batches_and_model_generations(installed):
     hs_receipt(diagnostics(obj), count=4, uploads=2, basis=2)
 
 
+@pytest.mark.skipif(BUILD != "cuda", reason="requires CUDA-enabled native wheel")
 def test_cuda_explicit_eligibility_and_failure_recovers(installed):
     obj = new_solver(installed)
     call = candidate_call(obj)
@@ -256,6 +260,11 @@ def test_cuda_explicit_eligibility_and_failure_recovers(installed):
     good = np.array([[0., 0., 0.]])
     assert_values(gpu_values(obj, good), independent_values(model, good))
     hs_receipt(diagnostics(obj), count=1, basis=2)
+    with pytest.raises(ValueError, match="shape"):
+        gpu_values(obj, np.ones((2, 2)))
+    rejected = diagnostics(obj)
+    assert rejected["solver_mode"] == "none"
+    assert rejected["evaluated_kpoints"] == rejected["result_d2h_bytes"] == 0
     marker = object()
     result = marker
     with pytest.raises(RuntimeError, match=r"(?i)positive def|non.?SPD|solver|devinfo") as failure:
@@ -272,6 +281,7 @@ def test_cuda_explicit_eligibility_and_failure_recovers(installed):
     hs_receipt(diagnostics(obj), count=1, basis=2, uploads=recovered_uploads)
 
 
+@pytest.mark.skipif(BUILD != "cuda", reason="requires CUDA-enabled native wheel")
 def test_cuda_rejects_legacy_writable_view_even_for_hs(installed):
     obj = new_solver(installed)
     set_hs(obj, general_model())

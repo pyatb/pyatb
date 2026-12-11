@@ -201,6 +201,7 @@ void interface_python::bind_cuda_device(int device)
 
 py::array_t<double> interface_python::cuda_eigenvalues_batch(const MatrixXd &k_direct, int device, int nspin)
 {
+    cuda_eigenvalue_receipt_ = {};
     require_inactive_cuda_model();
     if (nspin != 1) throw std::invalid_argument("CUDA full-spectrum eigenvalues currently require nspin=1");
     if (!hsr_ready_) throw std::logic_error("CUDA eigenvalues require an H/S model (set HSR)");
@@ -213,7 +214,6 @@ py::array_t<double> interface_python::cuda_eigenvalues_batch(const MatrixXd &k_d
     // Allocate only the caller-visible E array. In an exception it never escapes.
     py::array_t<double> output({static_cast<py::ssize_t>(k_direct.rows()),
                                 static_cast<py::ssize_t>(Base_Data.basis_num)});
-    cuda_eigenvalue_receipt_ = {};
     if (k_direct.rows() == 0) return output;
     std::vector<optics::KPoint> points;
     points.reserve(static_cast<std::size_t>(k_direct.rows()));
