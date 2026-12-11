@@ -1,0 +1,23 @@
+# CUDA optical response
+
+The default build uses CPU BLAS/LAPACK. Build a CUDA wheel explicitly with a CUDA Toolkit, CMake 3.18 or later, and a host compiler supported by your toolkit. Initialize the pinned Eigen submodule before building from a Git checkout.
+
+```sh
+git submodule update --init -- eigen
+python -m pip wheel --no-deps . -w dist/cpu
+PYATB_ENABLE_CUDA=1 CUDA_HOME=/path/to/cuda PYATB_CUDA_ARCHITECTURES=80 \
+    python -m pip wheel --no-deps . -w dist/cuda
+```
+
+Set the architecture for your GPU. Provide CUDA shared libraries through the runtime library search path when running the CUDA wheel. For BLAS/LAPACK outside the compiler's default search path, set `PYATB_BLAS_INCLUDE_DIR` and `PYATB_BLAS_LIBRARY_DIR`.
+
+Install the chosen wheel along with the Python dependencies and a compatible MPI installation. From the directory containing `Input` and the model matrices, run the CPU implementation with `pyatb`. To select CUDA, set `PYATB_BACKEND=cuda`.
+
+```sh
+CUDA_VISIBLE_DEVICES=0 PYATB_BACKEND=cuda pyatb
+CUDA_VISIBLE_DEVICES=0,1 PYATB_BACKEND=cuda mpiexec -n 2 pyatb
+```
+
+CUDA supports `OPTICAL_CONDUCTIVITY` with `nspin=1`, a positive fixed `occ_band`, and `method=1`. It requires aligned H, S and position matrices, positive-definite overlap, a positive occupied-to-empty gap at the evaluated k points, and a right-handed lattice. The same input block with `static_dielectric_only=1` computes the static response. Each MPI rank uses a distinct physical GPU. Failed CUDA requests exit with an error.
+
+Set `PYATB_FP64_OUTPUT_PATH` to a new file for the full-precision NumPy spectrum. The dynamic arrays are angular frequency in eV (`energy_ev`), optical conductivity (`sigma`, in S/m), susceptibility (`chi`) and relative dielectric function (`epsilon`). The static arrays are `static_chi` and `static_epsilon`. Set `PYATB_OPTICAL_DIAGNOSTICS_DIR` to an existing empty directory for per-rank work, GPU identity and timing records.

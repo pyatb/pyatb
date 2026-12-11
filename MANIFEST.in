@@ -1,0 +1,6 @@
+graft eigen/Eigen
+graft eigen/unsupported/Eigen
+include eigen/COPYING.* eigen/signature_of_eigen3_matrix_library
+include src/cpp/cuda/optical_cuda_cutoff_smoke.cu
+
+include doc/source/gpu_optical.md

@@ -13,6 +13,42 @@
 #include "../core/berry_curvature_dipole_solver.h"
 #include "../core/pockels_solver.h"
 #include "../core/surface_green_iter.h"
+#include <stdexcept>
+
+namespace {
+void require_hsr_shape(int R_num, const MatrixXd &R_direct, int basis_num,
+                       Eigen::Index h_rows, Eigen::Index h_cols,
+                       Eigen::Index s_rows, Eigen::Index s_cols)
+{
+    const auto n = static_cast<Eigen::Index>(basis_num);
+    const auto upper = n * (n + 1) / 2;
+    if (R_num <= 0 || basis_num <= 0 || R_direct.rows() != R_num || R_direct.cols() != 3 ||
+        !R_direct.allFinite() || h_rows != R_num || h_cols != upper ||
+        s_rows != R_num || s_cols != upper)
+        throw std::invalid_argument("invalid HSR coordinates or [R, packed-upper] shape");
+}
+// Reconstruct basis centres in temporary host storage before publishing r.
+template <class Field>
+void position_centres(int n, const MatrixXd& r_direct, const Matrix3d& lattice, double lattice_constant,
+                      const Field& x, const Field& y, const Field& z, MatrixXd& cartesian, MatrixXd& direct)
+{
+    cartesian.setZero(n, 3);
+    const Vector3d zero(0., 0., 0.);
+    for (Eigen::Index ir = 0; ir < r_direct.rows(); ++ir) {
+        if (!r_direct.row(ir).isApprox(zero.transpose())) continue;
+        for (int band = 0; band < n; ++band) {
+            // Row-major packed upper triangle, including the diagonal.
+            const Eigen::Index i = band, bands = n;
+            const auto diagonal = i * (2 * bands - i + 1) / 2;
+            cartesian(band, 0) = x.coeff(ir, diagonal).real();
+            cartesian(band, 1) = y.coeff(ir, diagonal).real();
+            cartesian(band, 2) = z.coeff(ir, diagonal).real();
+        }
+        break;
+    }
+    direct = cartesian * lattice.inverse() / lattice_constant;
+}
+} // namespace
 
 interface_python::interface_python(double lattice_constant, Matrix3d &lattice_vector)
 {
@@ -31,19 +67,23 @@ void interface_python::set_HSR(
     MatrixXcd &SR_upperTriangleOfDenseMatrix
 )
 {
-    // R_num, R_direct_coor
-    Base_Data.R_num = R_num;
+    require_inactive_cuda_model();
+    require_hsr_shape(R_num, R_direct_coor, basis_num,
+                      HR_upperTriangleOfDenseMatrix.rows(), HR_upperTriangleOfDenseMatrix.cols(),
+                      SR_upperTriangleOfDenseMatrix.rows(), SR_upperTriangleOfDenseMatrix.cols());
+    MatrixXd cartesian = R_direct_coor * Base_Data.lattice_vector * Base_Data.lattice_constant;
+    if (!cartesian.allFinite()) throw std::invalid_argument("non-finite HSR Cartesian R coordinates");
+
     Base_Data.R_direct_coor.swap(R_direct_coor);
-
-    // calculate R_cartesian_coor from R_direct_coor
-    Base_Data.R_cartesian_coor = Base_Data.R_direct_coor * Base_Data.lattice_vector * Base_Data.lattice_constant;
-    
-    // basis num
-    Base_Data.basis_num = basis_num;
-
-    // HR, SR
+    Base_Data.R_cartesian_coor.swap(cartesian);
     Base_Data.HR_upperTriangleOfDenseMatrix.swap(HR_upperTriangleOfDenseMatrix);
     Base_Data.SR_upperTriangleOfDenseMatrix.swap(SR_upperTriangleOfDenseMatrix);
+    Base_Data.R_num = R_num;
+    Base_Data.basis_num = basis_num;
+    Base_Data.use_XR_sparse = false;
+    hsr_ready_ = true;
+    rr_ready_ = false;
+    invalidate_cuda_model();
 }
 
 
@@ -55,22 +95,23 @@ void interface_python::set_HSR_sparse(
     SparseMatrixXcdC &SR_upperTriangleOfSparseMatrix
 )
 {
-    // R_num, R_direct_coor
-    Base_Data.R_num = R_num;
+    require_inactive_cuda_model();
+    require_hsr_shape(R_num, R_direct_coor, basis_num,
+                      HR_upperTriangleOfSparseMatrix.rows(), HR_upperTriangleOfSparseMatrix.cols(),
+                      SR_upperTriangleOfSparseMatrix.rows(), SR_upperTriangleOfSparseMatrix.cols());
+    MatrixXd cartesian = R_direct_coor * Base_Data.lattice_vector * Base_Data.lattice_constant;
+    if (!cartesian.allFinite()) throw std::invalid_argument("non-finite HSR Cartesian R coordinates");
+
     Base_Data.R_direct_coor.swap(R_direct_coor);
-
-    // calculate R_cartesian_coor from R_direct_coor
-    Base_Data.R_cartesian_coor = Base_Data.R_direct_coor * Base_Data.lattice_vector * Base_Data.lattice_constant;
-    
-    // basis num
-    Base_Data.basis_num = basis_num;
-
-    // HR, SR
+    Base_Data.R_cartesian_coor.swap(cartesian);
     Base_Data.HR_upperTriangleOfSparseMatrix.swap(HR_upperTriangleOfSparseMatrix);
     Base_Data.SR_upperTriangleOfSparseMatrix.swap(SR_upperTriangleOfSparseMatrix);
-
-    // set sparse matrix flag
+    Base_Data.R_num = R_num;
+    Base_Data.basis_num = basis_num;
     Base_Data.use_XR_sparse = true;
+    hsr_ready_ = true;
+    rr_ready_ = false;
+    invalidate_cuda_model();
 }
 
 
@@ -80,36 +121,22 @@ void interface_python::set_rR(
     MatrixXcd &rR_z
 )
 {
+    require_inactive_cuda_model();
+    require_layout(false);
+    require_packed_shape(rR_x.rows(), rR_x.cols());
+    require_packed_shape(rR_y.rows(), rR_y.cols());
+    require_packed_shape(rR_z.rows(), rR_z.cols());
+    MatrixXd centre_cartesian, centre_direct;
+    position_centres(Base_Data.basis_num, Base_Data.R_direct_coor, Base_Data.lattice_vector,
+                     Base_Data.lattice_constant, rR_x, rR_y, rR_z, centre_cartesian, centre_direct);
+
     Base_Data.rR_upperTriangleOfDenseMatrix[0].swap(rR_x);
     Base_Data.rR_upperTriangleOfDenseMatrix[1].swap(rR_y);
     Base_Data.rR_upperTriangleOfDenseMatrix[2].swap(rR_z);
-
-    Base_Data.basis_center_position_cartesian.setZero(Base_Data.basis_num, 3);
-
-    Vector3d R_zero(0.0, 0.0, 0.0);
-    vector<int> diagonal_index(Base_Data.basis_num);
-    diagonal_index[0] = 0;
-    for (int i = 1; i < Base_Data.basis_num; ++i)
-    {
-        diagonal_index[i] = diagonal_index[i-1] + Base_Data.basis_num - i + 1;
-    }
-    for (int iR = 0; iR < Base_Data.R_num; ++iR)
-    {
-        if (Base_Data.R_direct_coor.row(iR).isApprox(R_zero.transpose()))
-        {
-            for (int row = 0; row < Base_Data.basis_num; ++row)
-            {
-                Base_Data.basis_center_position_cartesian(row, 0) = Base_Data.rR_upperTriangleOfDenseMatrix[0](iR, diagonal_index[row]).real();
-                Base_Data.basis_center_position_cartesian(row, 1) = Base_Data.rR_upperTriangleOfDenseMatrix[1](iR, diagonal_index[row]).real();
-                Base_Data.basis_center_position_cartesian(row, 2) = Base_Data.rR_upperTriangleOfDenseMatrix[2](iR, diagonal_index[row]).real();
-            }
-
-            break;
-        }
-    }
-
-    Base_Data.basis_center_position_direct = Base_Data.basis_center_position_cartesian * Base_Data.lattice_vector.inverse() / Base_Data.lattice_constant;
-
+    Base_Data.basis_center_position_cartesian.swap(centre_cartesian);
+    Base_Data.basis_center_position_direct.swap(centre_direct);
+    rr_ready_ = true;
+    invalidate_cuda_position();
 }
 
 void interface_python::set_rR_sparse(
@@ -118,36 +145,22 @@ void interface_python::set_rR_sparse(
     SparseMatrixXcdC &rR_z
 )
 {
+    require_inactive_cuda_model();
+    require_layout(true);
+    require_packed_shape(rR_x.rows(), rR_x.cols());
+    require_packed_shape(rR_y.rows(), rR_y.cols());
+    require_packed_shape(rR_z.rows(), rR_z.cols());
+    MatrixXd centre_cartesian, centre_direct;
+    position_centres(Base_Data.basis_num, Base_Data.R_direct_coor, Base_Data.lattice_vector,
+                     Base_Data.lattice_constant, rR_x, rR_y, rR_z, centre_cartesian, centre_direct);
+
     Base_Data.rR_upperTriangleOfSparseMatrix[0].swap(rR_x);
     Base_Data.rR_upperTriangleOfSparseMatrix[1].swap(rR_y);
     Base_Data.rR_upperTriangleOfSparseMatrix[2].swap(rR_z);
-
-    Base_Data.basis_center_position_cartesian.setZero(Base_Data.basis_num, 3);
-
-    Vector3d R_zero(0.0, 0.0, 0.0);
-    vector<int> diagonal_index(Base_Data.basis_num);
-    diagonal_index[0] = 0;
-    for (int i = 1; i < Base_Data.basis_num; ++i)
-    {
-        diagonal_index[i] = diagonal_index[i-1] + Base_Data.basis_num - i + 1;
-    }
-    for (int iR = 0; iR < Base_Data.R_num; ++iR)
-    {
-        if (Base_Data.R_direct_coor.row(iR).isApprox(R_zero.transpose()))
-        {
-            for (int row = 0; row < Base_Data.basis_num; ++row)
-            {
-                Base_Data.basis_center_position_cartesian(row, 0) = Base_Data.rR_upperTriangleOfSparseMatrix[0].coeff(iR, diagonal_index[row]).real();
-                Base_Data.basis_center_position_cartesian(row, 1) = Base_Data.rR_upperTriangleOfSparseMatrix[1].coeff(iR, diagonal_index[row]).real();
-                Base_Data.basis_center_position_cartesian(row, 2) = Base_Data.rR_upperTriangleOfSparseMatrix[2].coeff(iR, diagonal_index[row]).real();
-            }
-
-            break;
-        }
-    }
-
-    Base_Data.basis_center_position_direct = Base_Data.basis_center_position_cartesian * Base_Data.lattice_vector.inverse() / Base_Data.lattice_constant;
-
+    Base_Data.basis_center_position_cartesian.swap(centre_cartesian);
+    Base_Data.basis_center_position_direct.swap(centre_direct);
+    rr_ready_ = true;
+    invalidate_cuda_position();
 }
 
 void interface_python::set_single_atom_position(
@@ -156,6 +169,7 @@ void interface_python::set_single_atom_position(
     MatrixXd &tau_car
 )
 {
+    require_inactive_cuda_model();
     Base_Data.atom.push_back(cell_atom());
     cell_atom &temp_atom = Base_Data.atom.back();
     temp_atom.set_atom_position(
@@ -176,6 +190,7 @@ void interface_python::set_single_atom_orb(
     MatrixXd &numerical_orb
 )
 {
+    require_inactive_cuda_model();
     cell_atom &temp_atom = Base_Data.atom[atom_index];
     temp_atom.set_numerical_orb(
         nwl,
@@ -189,55 +204,78 @@ void interface_python::set_single_atom_orb(
 
 MatrixXcd& interface_python::get_HR()
 {
+    expose_matrix_view();
     return Base_Data.HR_upperTriangleOfDenseMatrix;
 }
 
 
 MatrixXcd& interface_python::get_SR()
 {
+    expose_matrix_view();
     return Base_Data.SR_upperTriangleOfDenseMatrix;
 }
 
 
 SparseMatrixXcdC& interface_python::get_HR_sparse()
 {
+    expose_matrix_view();
     return Base_Data.HR_upperTriangleOfSparseMatrix;
 }
 
 
 SparseMatrixXcdC& interface_python::get_SR_sparse()
 {
+    expose_matrix_view();
     return Base_Data.SR_upperTriangleOfSparseMatrix;
 }
 
 
 MatrixXcd& interface_python::get_rR(int direction)
 {
+    if (direction < 0 || direction >= 3) throw std::out_of_range("invalid rR direction");
+    expose_matrix_view();
     return Base_Data.rR_upperTriangleOfDenseMatrix[direction];
 }
 
 
 SparseMatrixXcdC& interface_python::get_rR_sparse(int direction)
 {
+    if (direction < 0 || direction >= 3) throw std::out_of_range("invalid rR direction");
+    expose_matrix_view();
     return Base_Data.rR_upperTriangleOfSparseMatrix[direction];
 }
 
 
 void interface_python::update_HR_sparse(SparseMatrixXcdC &HR)
 {
+    require_inactive_cuda_model();
+    require_layout(true);
+    require_packed_shape(HR.rows(), HR.cols());
+    rr_ready_ = false;
+    invalidate_cuda_model();
     Base_Data.HR_upperTriangleOfSparseMatrix.swap(HR);
 }
 
 
 void interface_python::update_SR_sparse(SparseMatrixXcdC &SR)
 {
+    require_inactive_cuda_model();
+    require_layout(true);
+    require_packed_shape(SR.rows(), SR.cols());
+    rr_ready_ = false;
+    invalidate_cuda_model();
     Base_Data.SR_upperTriangleOfSparseMatrix.swap(SR);
 }
 
 
 void interface_python::update_rR_sparse(int direction, SparseMatrixXcdC &rR_d)
 {
+    require_inactive_cuda_model();
+    require_layout(true);
+    require_packed_shape(rR_d.rows(), rR_d.cols());
+    if (direction < 0 || direction >= 3) throw std::out_of_range("invalid rR direction");
     Base_Data.rR_upperTriangleOfSparseMatrix[direction].swap(rR_d);
+    invalidate_cuda_position();
 }
 
 
@@ -1385,7 +1423,11 @@ void interface_python::get_inner_product_twoPoints(
 }
 
 
+#ifdef PYATB_ENABLE_CUDA
+PYBIND11_MODULE(interface_python, m)
+#else
 PYBIND11_MODULE(interface_python, m, py::mod_gil_not_used())
+#endif
 {
     py::class_<interface_python>(m, "interface_python")
         .def(py::init<double, Matrix3d &>())
@@ -1405,6 +1447,20 @@ PYBIND11_MODULE(interface_python, m, py::mod_gil_not_used())
         .def("update_HR_sparse", &interface_python::update_HR_sparse)
         .def("update_SR_sparse", &interface_python::update_SR_sparse)
         .def("update_rR_sparse", &interface_python::update_rR_sparse)
+        .def("cuda_available", &interface_python::cuda_available,
+             "Whether this extension was built with the CUDA optical backend.")
+        .def("cuda_device_count", &interface_python::cuda_device_count)
+        .def("cuda_device_inventory", &interface_python::cuda_device_inventory)
+        .def("cuda_begin_response", &interface_python::cuda_begin_response,
+             py::arg("device"), py::arg("nspin"), py::arg("occupied"), py::arg("total_k_weight"),
+             py::arg("omega_num"), py::arg("start"), py::arg("domega"), py::arg("eta"),
+             py::arg("static_only"), py::arg("method") = 1, py::arg("use_fermi") = false)
+        .def("cuda_accumulate", &interface_python::cuda_accumulate, py::arg("k_batch"))
+        .def("cuda_finish", &interface_python::cuda_finish)
+        .def("cuda_debug_eigenpairs", &interface_python::cuda_debug_eigenpairs,
+             "Diagnostic-only H/S/C/E for the last k of a finished response (PYATB_CUDA_DEBUG=1).")
+        .def("cuda_diagnostics", &interface_python::cuda_diagnostics)
+        .def("cuda_abort_response", &interface_python::cuda_abort_response)
         .def("get_Hk", &interface_python::get_Hk)
         .def("get_Sk", &interface_python::get_Sk)
         .def("get_rk", &interface_python::get_rk)

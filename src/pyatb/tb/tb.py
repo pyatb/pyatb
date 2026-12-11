@@ -68,6 +68,10 @@ class tb:
         if HR_up.basis_num != SR.basis_num or HR_dn.basis_num != SR.basis_num:
             raise ValueError('HR and SR mismatch !!')
 
+        expected_shape = (HR_up.R_num, HR_up.basis_num * (HR_up.basis_num + 1) // 2)
+        if any(matrix.XR.shape != expected_shape for matrix in (HR_up, HR_dn, SR)):
+            raise ValueError('HR and SR must have shape [R, packed upper triangle]')
+
         if isSparse:
             self.tb_solver_up.set_HSR_sparse(HR_up.R_num, HR_up.R_direct_coor, HR_up.basis_num, HR_up.XR, SR.XR)
             self.tb_solver_dn.set_HSR_sparse(HR_dn.R_num, HR_dn.R_direct_coor, HR_dn.basis_num, HR_dn.XR, SR.XR)

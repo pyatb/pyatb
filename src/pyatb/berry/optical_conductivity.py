@@ -3,10 +3,14 @@ from pyatb.constants import Ry_to_eV
 from pyatb.kpt import kpoint_generator
 from pyatb.tb import tb
 from pyatb.parallel import op_sum
+from pyatb.berry.cuda_response import rank_failure, run_cuda_response
 
+import json
 import numpy as np
 import os
+from pathlib import Path
 import shutil
+import socket
 import time
 
 class Optical_Conductivity:
@@ -18,6 +22,9 @@ class Optical_Conductivity:
         if tb.nspin == 2:
             raise ValueError('Optical Conductivity only for nspin = 1 or 4 !')
 
+        self.__backend = os.environ.get("PYATB_BACKEND", "cpu")
+        if self.__backend not in ("cpu", "cuda"):
+            raise ValueError("PYATB_BACKEND must be cpu or cuda")
         self.__tb = tb
         self.__max_kpoint_num = tb.max_kpoint_num
         self.__tb_solver = tb.tb_solver
@@ -45,23 +52,24 @@ class Optical_Conductivity:
                 f.write('\n\n')
 
     def set_parameters(self, occ_band, omega, domega, eta, grid, method, static_dielectric_only, use_fermi=False, fermi_energy=0.0, **kwarg):
+        start, end = omega[0], omega[1]
+        omega_num = int((end - start) / domega) + 1
+        k_start = np.zeros(3)
+        k_vect1, k_vect2, k_vect3 = np.eye(3)
+        k_generator = kpoint_generator.mp_generator(
+            self.__max_kpoint_num, k_start, k_vect1, k_vect2, k_vect3, grid)
+
         self.__occ_band = occ_band
         self.__use_fermi = use_fermi
         self.__fermi_energy = fermi_energy
-        self.__start_omega = omega[0]
-        self.__end_omega = omega[1]
+        self.__start_omega, self.__end_omega = start, end
         self.__domega = domega
-        self.__omega_num = int((self.__end_omega - self.__start_omega) / domega ) + 1
+        self.__omega_num = omega_num
         self.__eta = eta
         self.__method = method
         self.__static_dielectric_only = static_dielectric_only
-        
-        k_start = np.array([0.0, 0.0, 0.0], dtype=float)
-        k_vect1 = np.array([1.0, 0.0, 0.0], dtype=float)
-        k_vect2 = np.array([0.0, 1.0, 0.0], dtype=float)
-        k_vect3 = np.array([0.0, 0.0, 1.0], dtype=float)
-
-        self.__k_generator = kpoint_generator.mp_generator(self.__max_kpoint_num, k_start, k_vect1, k_vect2, k_vect3, grid)
+        self.__grid = tuple(grid)
+        self.__k_generator = k_generator
 
         if RANK == 0:
             with open(RUNNING_LOG, 'a') as f:
@@ -132,16 +140,36 @@ class Optical_Conductivity:
                         f.write("%15.6e"%(self.dielectric_function[direction, i_omega].imag))
                     f.write('\n')
 
+    def __agree_response(self, static_only):
+        if SIZE == 1:
+            return
+        # Both backends enter the same collective before their schedules diverge.
+        request = (self.__backend, self.__grid, self.__max_kpoint_num, static_only,
+                   self.nspin, self.__start_omega, self.__domega, self.__omega_num,
+                   self.__eta, self.__method, self.__occ_band, self.__use_fermi,
+                   self.__fermi_energy if self.__use_fermi else None)
+        if any(other != request for other in COMM.allgather(request)):
+            exc = ValueError("optical MPI ranks disagree on backend, grid or response parameters")
+            rank_failure(COMM, RANK, SIZE, "response selection", exc)
+            raise exc
+
     def get_optical_conductivity(self):
+        self.__agree_response(static_only=False)
+        k_generator = self.__k_generator
+        if self.__backend == "cuda":
+            return self.__cuda_response(k_generator, static_only=False)
         COMM.Barrier()
         if RANK == 0:
             with open(RUNNING_LOG, 'a') as f:
                 f.write('\nEnter the optical_conductivity calculation module ==> \n')
 
-        k_generator = self.__k_generator
         total_kpoint_num = k_generator.total_kpoint_num
+        diagnostic = self.__new_diagnostic(total_kpoint_num)
+        if diagnostic is not None:
+            diagnostic["k_index_intervals"] = []
         self.optical_conductivity = np.zeros([9, self.__omega_num], dtype=complex)
         self.dielectric_function = np.zeros([9, self.__omega_num], dtype=complex)
+        offset = 0
         for ik in k_generator:
             COMM.Barrier()
             time_start = time.time()
@@ -150,14 +178,28 @@ class Optical_Conductivity:
             kpoint_num = ik_process.k_direct_coor_local.shape[0]
 
             if kpoint_num:
-                optical_conductivity_value, dielectric_function_value = self.__tb_solver.get_optical_conductivity(
-                    self.nspin, self.__omega_num, self.__domega, self.__start_omega, 
-                    self.__eta, self.__occ_band, ik_process.k_direct_coor_local, total_kpoint_num, self.__method, self.__use_fermi, self.__fermi_energy
-                )
+                if diagnostic is not None:
+                    started = time.perf_counter()
+                try:
+                    optical_conductivity_value, dielectric_function_value = self.__tb_solver.get_optical_conductivity(
+                        self.nspin, self.__omega_num, self.__domega, self.__start_omega,
+                        self.__eta, self.__occ_band, ik_process.k_direct_coor_local,
+                        total_kpoint_num, self.__method, self.__use_fermi, self.__fermi_energy
+                    )
+                except Exception as exc:
+                    first = offset + ik_process.ik_start_index
+                    rank_failure(COMM, RANK, SIZE, f"CPU k_indices=[{first},{first + kpoint_num})", exc)
+                    raise
+                if diagnostic is not None:
+                    first = offset + ik_process.ik_start_index
+                    diagnostic["local_kpoints"] += kpoint_num
+                    diagnostic["k_index_intervals"].append([first, first + kpoint_num])
+                    diagnostic["seconds"]["cpu_native_evaluation"] += time.perf_counter() - started
 
                 self.optical_conductivity += optical_conductivity_value
                 self.dielectric_function += dielectric_function_value
 
+            offset += len(ik)
             COMM.Barrier()
             time_end = time.time()
             if RANK == 0:
@@ -168,18 +210,14 @@ class Optical_Conductivity:
                         k_factor = 1
                     f.write(' >> Calculated %10d k points, took %.6e s\n'%(ik.shape[0]*k_factor, time_end-time_start))
 
+        if diagnostic is not None:
+            started = time.perf_counter()
         self.optical_conductivity = COMM.reduce(self.optical_conductivity, op=op_sum, root=0)
         self.dielectric_function = COMM.reduce(self.dielectric_function, op=op_sum, root=0)
 
-        # if alpha == beta, dielectric function add 1.0
-        if RANK == 0:
-            self.dielectric_function[0] = self.dielectric_function[0] + 1.0
-            self.dielectric_function[4] = self.dielectric_function[4] + 1.0
-            self.dielectric_function[8] = self.dielectric_function[8] + 1.0
-
-        if RANK == 0:
-            self.print_data()
-
+        if diagnostic is not None:
+            diagnostic["seconds"]["mpi_reduce"] = time.perf_counter() - started
+        self.__finalize_response(diagnostic, static_only=False)
         COMM.Barrier()
 
         if RANK == 0:
@@ -188,6 +226,9 @@ class Optical_Conductivity:
             return None
         
     def get_static_dielectric_function(self):
+        self.__agree_response(static_only=True)
+        if self.__backend == "cuda":
+            return self.__cuda_response(self.__k_generator, static_only=True)
         COMM.Barrier()
         if RANK == 0:
             with open(RUNNING_LOG, 'a') as f:
@@ -195,8 +236,10 @@ class Optical_Conductivity:
 
         k_generator = self.__k_generator
         total_kpoint_num = k_generator.total_kpoint_num
+        diagnostic = self.__new_diagnostic(total_kpoint_num)
         self.static_epsilon = np.zeros(9, dtype=float)
 
+        offset = 0
         for ik in k_generator:
             COMM.Barrier()
             time_start = time.time()
@@ -205,10 +248,24 @@ class Optical_Conductivity:
             kpoint_num = ik_process.k_direct_coor_local.shape[0]
 
             if kpoint_num:
-                temp_static_epsilon = self.__tb_solver.get_static_dielectric_function(self.nspin, self.__occ_band, ik_process.k_direct_coor_local, total_kpoint_num, self.__use_fermi, self.__fermi_energy)
+                if diagnostic is not None:
+                    started = time.perf_counter()
+                try:
+                    temp_static_epsilon = self.__tb_solver.get_static_dielectric_function(
+                        self.nspin, self.__occ_band, ik_process.k_direct_coor_local,
+                        total_kpoint_num, self.__use_fermi, self.__fermi_energy
+                    )
+                except Exception as exc:
+                    first = offset + ik_process.ik_start_index
+                    rank_failure(COMM, RANK, SIZE, f"CPU static k_indices=[{first},{first + kpoint_num})", exc)
+                    raise
+                if diagnostic is not None:
+                    diagnostic["local_kpoints"] += kpoint_num
+                    diagnostic["seconds"]["cpu_native_evaluation"] += time.perf_counter() - started
 
                 self.static_epsilon += temp_static_epsilon
 
+            offset += len(ik)
             COMM.Barrier()
             time_end = time.time()
             if RANK == 0:
@@ -219,23 +276,122 @@ class Optical_Conductivity:
                         k_factor = 1
                     f.write(' >> Calculated %10d k points, took %.6e s\n'%(ik.shape[0]*k_factor, time_end-time_start))
 
+        if diagnostic is not None:
+            started = time.perf_counter()
         self.static_epsilon = COMM.reduce(self.static_epsilon, op=op_sum, root=0)
 
-        # if alpha == beta, dielectric function add 1.0
-        if RANK == 0:
-            self.static_epsilon[0] = self.static_epsilon[0] + 1.0
-            self.static_epsilon[4] = self.static_epsilon[4] + 1.0
-            self.static_epsilon[8] = self.static_epsilon[8] + 1.0
-
-        if RANK == 0:
-            self.print_data()
-
+        if diagnostic is not None:
+            diagnostic["seconds"]["mpi_reduce"] = time.perf_counter() - started
+        self.__finalize_response(diagnostic, static_only=True)
         COMM.Barrier()
 
         if RANK == 0:
             return self.static_epsilon
         else:
             return None
+
+    def __cuda_response(self, k_generator, static_only):
+        diagnostic = self.__new_diagnostic(k_generator.total_kpoint_num)
+
+        def log_selection(device, uuid, implementation, k_lanes):
+            with open(RUNNING_LOG, "a") as log:
+                log.write(f" >> optical cuda device           : {device} {uuid}\n")
+                log.write(f" >> optical cuda response implementation : {implementation}\n")
+                log.write(f" >> optical cuda k lanes : {k_lanes}\n")
+
+        result = run_cuda_response(
+            self.__tb_solver.tb_solver, COMM, op_sum, RANK, SIZE, k_generator,
+            nspin=self.nspin, occupied=self.__occ_band, use_fermi=self.__use_fermi,
+            method=self.__method, omega_num=self.__omega_num, start=self.__start_omega,
+            domega=self.__domega, eta=self.__eta, static_only=static_only,
+            log_selection=log_selection, diagnostic=diagnostic,
+        )
+        try:
+            if RANK == 0:
+                with open(RUNNING_LOG, "a") as log:
+                    log.write("\n >> optical backend               : cuda\n")
+                    log.write(f" >> Calculated {int(k_generator.total_kpoint_num):10d} k points "
+                              "using device-resident optical response\n")
+                if static_only:
+                    self.static_epsilon = result
+                else:
+                    self.optical_conductivity, self.dielectric_function = result
+        except Exception as exc:
+            rank_failure(COMM, RANK, SIZE, "output finalization", exc)
+            raise
+        self.__finalize_response(diagnostic, static_only=static_only)
+        if RANK == 0:
+            if static_only:
+                return self.static_epsilon
+            return self.optical_conductivity, self.dielectric_function
+        return None
+
+    def __new_diagnostic(self, total_kpoints):
+        if not os.environ.get("PYATB_OPTICAL_DIAGNOSTICS_DIR"):
+            return None
+        seconds = {"cpu_native_evaluation": 0.0} if self.__backend == "cpu" else {}
+        diagnostic = {
+            "backend": self.__backend,
+            "rank": RANK, "size": SIZE, "host": socket.gethostname(), "pid": os.getpid(),
+            "local_kpoints": 0, "total_kpoints": int(total_kpoints), "seconds": seconds,
+        }
+
+        return diagnostic
+
+    def __save_diagnostic(self, diagnostic):
+        if diagnostic is not None:
+            directory = Path(os.environ["PYATB_OPTICAL_DIAGNOSTICS_DIR"])
+            with (directory / f"optical-rank-{RANK:05d}.json").open("x", encoding="utf-8") as file:
+                json.dump(diagnostic, file, indent=2, allow_nan=False)
+                file.write("\n")
+
+    def __finalize_response(self, diagnostic, *, static_only):
+        try:
+            if RANK == 0:
+                self.__publish_response(diagnostic, static_only=static_only)
+            self.__save_diagnostic(diagnostic)
+        except Exception as exc:
+            rank_failure(COMM, RANK, SIZE, "output finalization", exc)
+            raise
+
+    def __publish_response(self, diagnostic, *, static_only):
+        epsilon = self.static_epsilon if static_only else self.dielectric_function
+        verify_finite = self.__backend == "cuda" or os.environ.get("PYATB_FP64_OUTPUT_PATH")
+        if verify_finite and not np.isfinite(epsilon).all():
+            quantity = "static_chi" if static_only else "chi"
+            raise RuntimeError(f"Optical reduced {quantity} contains nonfinite values")
+        if verify_finite and not static_only and not np.isfinite(self.optical_conductivity).all():
+            raise RuntimeError("Optical reduced sigma contains nonfinite values")
+
+        # Copy chi only for the FP64 artifact, before adding the identity and
+        # losing its small diagonal components to floating-point cancellation.
+        fp64_path = os.environ.get("PYATB_FP64_OUTPUT_PATH")
+        chi = epsilon.copy() if fp64_path else None
+        epsilon[[0, 4, 8]] += 1.0
+
+        if fp64_path:
+            started = time.perf_counter()
+            metadata = {
+                "backend": self.__backend, "nspin": self.nspin,
+                "method": self.__method, "static_only": static_only,
+            }
+            if static_only:
+                arrays = {"static_epsilon": epsilon, "static_chi": chi}
+            else:
+                arrays = {
+                    "energy_ev": self.__start_omega + np.arange(self.__omega_num) * self.__domega,
+                    "sigma": self.optical_conductivity, "epsilon": epsilon, "chi": chi,
+                }
+            with Path(fp64_path).open("xb") as file:
+                np.savez(file, **metadata, **arrays)
+            if diagnostic is not None:
+                diagnostic["seconds"]["fp64_dump"] = time.perf_counter() - started
+
+        if diagnostic is not None:
+            started = time.perf_counter()
+        self.print_data()
+        if diagnostic is not None:
+            diagnostic["seconds"]["native_text_output"] = time.perf_counter() - started
 
     def print_plot_script(self):
         output_path = self.output_path
@@ -414,7 +570,6 @@ plt.savefig('absorption.png', dpi=600)
         '''
         calculate optical conductivity using Kubo-Greenwood formula
         '''
-        COMM.Barrier()
         timer.start('optical_conductivity', 'calculate optical conductivity')
 
         if occ_band == -1:
@@ -422,7 +577,11 @@ plt.savefig('absorption.png', dpi=600)
         else:
             use_fermi = False
 
-        self.set_parameters(use_fermi=use_fermi, fermi_energy=fermi_energy, occ_band=occ_band, **kwarg)
+        try:
+            self.set_parameters(use_fermi=use_fermi, fermi_energy=fermi_energy, occ_band=occ_band, **kwarg)
+        except Exception as exc:
+            rank_failure(COMM, RANK, SIZE, "request setup", exc)
+            raise
 
         if self.__static_dielectric_only:
             static_epsilon_value = self.get_static_dielectric_function()
@@ -430,7 +589,8 @@ plt.savefig('absorption.png', dpi=600)
             optical_conductivity_value = self.get_optical_conductivity()
 
         timer.end('optical_conductivity', 'calculate optical conductivity')
-        COMM.Barrier()
+        if self.__backend == "cpu":
+            COMM.Barrier()
 
         if RANK == 0:
             if self.__static_dielectric_only:

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import sys
 from importlib import import_module
@@ -19,6 +21,15 @@ class _NoOpTimer:
         return None
 
     def program_end(self):
+        return None
+
+    def moment(self, description):
+        return None
+
+    def start(self, class_name, description):
+        return None
+
+    def end(self, class_name, description):
         return None
 
     def print_all(self):
