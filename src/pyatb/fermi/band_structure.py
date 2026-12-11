@@ -137,8 +137,10 @@ class Band_Structure:
         k_vect3 = np.array([0.0, 0.0, 1.0], dtype=float),
         **kwarg
     ):
+        self.__k_generator = kpoint_generator.mp_generator(
+            self.__max_kpoint_num, k_start, k_vect1, k_vect2, k_vect3, mp_grid, grid_name="mp_grid",
+        )
         self.__kpoint_mode = 'mp'
-        self.__k_generator = kpoint_generator.mp_generator(self.__max_kpoint_num, k_start, k_vect1, k_vect2, k_vect3, mp_grid)
 
         if RANK == 0:
             with open(RUNNING_LOG, 'a') as f:
@@ -147,7 +149,7 @@ class Band_Structure:
                 f.write(' >> k_vect1 : %8.4f %8.4f %8.4f\n' % (k_vect1[0], k_vect1[1], k_vect1[2]))
                 f.write(' >> k_vect2 : %8.4f %8.4f %8.4f\n' % (k_vect2[0], k_vect2[1], k_vect2[2]))
                 f.write(' >> k_vect3 : %8.4f %8.4f %8.4f\n' % (k_vect3[0], k_vect3[1], k_vect3[2]))
-                f.write(' >> mp_grid : %8d %8d %8d\n' %(mp_grid[0], mp_grid[1], mp_grid[2]))
+                f.write(' >> mp_grid : %8d %8d %8d\n' % self.__k_generator.grid)
 
     def set_k_line(self, high_symmetry_kpoint, kpoint_num_in_line, kpoint_label, **kwarg):
         self.__kpoint_mode = 'line'

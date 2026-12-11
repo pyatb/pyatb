@@ -31,7 +31,7 @@ class Optical_Conductivity:
         self.nspin = tb.nspin
 
         output_path = os.path.join(OUTPUT_PATH, 'Optical_Conductivity')
-        if RANK == 0:
+        if RANK == 0 and self.__backend == "cpu":
             path_exists = os.path.exists(output_path)
             if path_exists:
                 shutil.rmtree(output_path)
@@ -68,7 +68,7 @@ class Optical_Conductivity:
         self.__eta = eta
         self.__method = method
         self.__static_dielectric_only = static_dielectric_only
-        self.__grid = tuple(grid)
+        self.__grid = k_generator.grid
         self.__k_generator = k_generator
 
         if RANK == 0:
@@ -356,16 +356,25 @@ class Optical_Conductivity:
 
     def __publish_response(self, diagnostic, *, static_only):
         epsilon = self.static_epsilon if static_only else self.dielectric_function
-        verify_finite = self.__backend == "cuda" or os.environ.get("PYATB_FP64_OUTPUT_PATH")
+        fp64_path = os.environ.get("PYATB_FP64_OUTPUT_PATH")
+        verify_finite = self.__backend == "cuda" or fp64_path
         if verify_finite and not np.isfinite(epsilon).all():
             quantity = "static_chi" if static_only else "chi"
             raise RuntimeError(f"Optical reduced {quantity} contains nonfinite values")
         if verify_finite and not static_only and not np.isfinite(self.optical_conductivity).all():
             raise RuntimeError("Optical reduced sigma contains nonfinite values")
 
+        if self.__backend == "cuda":
+            if os.path.lexists(self.output_path):
+                raise FileExistsError(f"CUDA optical output directory already exists: {self.output_path}")
+            if fp64_path and os.path.lexists(fp64_path):
+                raise FileExistsError(f"CUDA optical FP64 output path already exists: {fp64_path}")
+            # Reserve the directory only after a finite response is available.
+            # The exclusive FP64 open also protects a concurrent writer.
+            os.mkdir(self.output_path)
+
         # Copy chi only for the FP64 artifact, before adding the identity and
         # losing its small diagonal components to floating-point cancellation.
-        fp64_path = os.environ.get("PYATB_FP64_OUTPUT_PATH")
         chi = epsilon.copy() if fp64_path else None
         epsilon[[0, 4, 8]] += 1.0
 

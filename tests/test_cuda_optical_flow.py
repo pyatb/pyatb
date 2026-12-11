@@ -306,13 +306,14 @@ def test_duplicate_physical_gpu_rejected_before_upload(setup_optical, capsys):
 def test_failed_local_k_diagnoses_global_index_and_aborts_group(setup_optical, capsys):
     comm, native = Comm(1, 2, local_rank=1), Native(2)
     native.error = True
-    response, _ = setup_optical(comm, native, batch=9)
+    response, root = setup_optical(comm, native, batch=9)
     with pytest.raises(GroupAborted):
         response.calculate_optical_conductivity(**params(points=8))
     error = capsys.readouterr().err
     assert "rank=1" in error and "GPU-1" in error and "k_index=5" in error
     assert native.events == ["begin", "accumulate"]
     assert not comm.reductions
+    assert not (root / "Optical_Conductivity").exists()
 
 
 def test_cpu_default_has_no_cuda_dependency_and_preserves_weak_chi(
@@ -408,3 +409,95 @@ def test_mpi_response_mismatch_aborts_before_backend_collectives(setup_optical, 
     assert "MPI ranks disagree on backend, grid or response parameters" in capsys.readouterr().err
     assert native.events == []
     assert comm.reductions == []
+
+
+
+@pytest.mark.parametrize("target", ["directory", "fp64", "dangling-link"])
+def test_cuda_rejects_existing_outputs_after_solving(setup_optical, monkeypatch, target):
+    native = Native()
+    response, root = setup_optical(Comm(), native)
+    output = root / "Optical_Conductivity"
+    fp64 = root / "response.npz"
+    monkeypatch.setenv("PYATB_FP64_OUTPUT_PATH", str(fp64))
+    if target == "directory":
+        output.mkdir()
+        old = output / "dielectric_function_real_part.dat"
+    elif target == "fp64":
+        old = fp64
+    else:
+        output.symlink_to(root / "missing", target_is_directory=True)
+        old = None
+    if old is not None:
+        old.write_bytes(b"earlier result")
+
+    expected = "FP64 output path" if target == "fp64" else "output directory"
+    with pytest.raises(FileExistsError, match=f"CUDA optical {expected} already exists"):
+        response.calculate_optical_conductivity(**params(points=1))
+    assert native.events == ["begin", "accumulate", "finish"]
+    if old is None:
+        assert output.is_symlink()
+    else:
+        assert old.read_bytes() == b"earlier result"
+    assert fp64.exists() is (target == "fp64")
+    if target == "fp64":
+        assert not output.exists()
+
+
+def test_mpi_root_publication_conflict_aborts_group_and_keeps_spectrum(setup_optical, capsys):
+    comm, native = Comm(0, 2), Native(2)
+    response, root = setup_optical(comm, native)
+    directory = root / "Optical_Conductivity"
+    directory.mkdir()
+    old = directory / "dielectric_function_real_part.dat"
+    old.write_bytes(b"earlier result")
+    with pytest.raises(GroupAborted):
+        response.calculate_optical_conductivity(**params(points=2))
+    assert len(comm.reductions) == 1
+    assert old.read_bytes() == b"earlier result"
+    assert "output finalization: CUDA optical output directory already exists" in capsys.readouterr().err
+
+
+def test_cuda_solve_failure_keeps_same_output_targets(setup_optical, monkeypatch):
+    native = Native()
+    native.error = True
+    response, root = setup_optical(Comm(), native)
+    directory = root / "Optical_Conductivity"
+    directory.mkdir()
+    spectra = directory / "dielectric_function_real_part.dat"
+    fp64 = root / "response.npz"
+    for path in (spectra, fp64):
+        path.write_bytes(b"earlier result")
+    monkeypatch.setenv("PYATB_FP64_OUTPUT_PATH", str(fp64))
+    with pytest.raises(RuntimeError, match="CUDA optical batch row"):
+        response.calculate_optical_conductivity(**params(points=2))
+    assert native.events == ["begin", "accumulate", "abort"]
+    assert all(path.read_bytes() == b"earlier result" for path in (spectra, fp64))
+
+
+def test_cuda_without_native_capability_keeps_existing_outputs(setup_optical, monkeypatch):
+    native = Native()
+    native.cuda_available = lambda: False
+    response, root = setup_optical(Comm(), native)
+    output = root / "Optical_Conductivity"
+    output.mkdir()
+    spectra = output / "dielectric_function_real_part.dat"
+    fp64 = root / "response.npz"
+    for path in (spectra, fp64):
+        path.write_bytes(b"earlier result")
+    monkeypatch.setenv("PYATB_FP64_OUTPUT_PATH", str(fp64))
+    with pytest.raises(RuntimeError, match="built without CUDA"):
+        response.calculate_optical_conductivity(**params(points=1))
+    assert native.events == ["abort"]
+    assert all(path.read_bytes() == b"earlier result" for path in (spectra, fp64))
+
+
+def test_cuda_publishes_new_fp64_inside_new_output_directory(setup_optical, monkeypatch):
+    response, root = setup_optical(Comm(), Native())
+    output = root / "Optical_Conductivity"
+    fp64 = output / "response.npz"
+    monkeypatch.setenv("PYATB_FP64_OUTPUT_PATH", str(fp64))
+    assert not output.exists()
+    response.calculate_optical_conductivity(**params(points=1))
+    with np.load(fp64) as spectra:
+        assert spectra["backend"].item() == "cuda"
+    assert (output / "dielectric_function_real_part.dat").exists()
