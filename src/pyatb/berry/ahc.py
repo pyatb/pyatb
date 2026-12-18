@@ -112,8 +112,10 @@ class AHC:
         v1 = self.__tb.direct_to_cartesian_kspace(self.__k_vect1)
         v2 = self.__tb.direct_to_cartesian_kspace(self.__k_vect2)
         v3 = self.__tb.direct_to_cartesian_kspace(self.__k_vect3)
-        V = np.linalg.det(np.array([v1.T,v2.T,v3.T]))
-        c =  V * elem_charge_SI * elem_charge_SI / hbar_SI / (2 * np.pi)**3 * 1e8
+        V = abs(np.linalg.det([v1, v2, v3]))
+        # The integration measure is positive for either lattice orientation.
+        # For A_n = i<u_n|grad_k u_n>, sigma_xy = -(e^2/hbar) integral[Omega_xy].
+        c = -V * elem_charge_SI * elem_charge_SI / hbar_SI / (2 * np.pi)**3 * 1e8
 
         if self.__integrate_mode == 'Grid':
             ahc = grid_integrate_3D(
@@ -135,7 +137,7 @@ class AHC:
             end = np.array([1, 1, 1])
             
             ahc = adaptive_integral(self.__cal_berry, start, end, initial_slice=self.__initial_grid)
-            ahc.eps_abs = self.__absolute_error / c
+            ahc.eps_abs = self.__absolute_error / abs(c)
             ahc.eps_rel = self.__relative_error
             ahc.numfun = 3
             ahc.output_path = self.output_path + '/'+'integraton.log'

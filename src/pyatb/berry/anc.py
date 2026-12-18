@@ -84,9 +84,10 @@ class ANC:
         v1 = self.__tb.direct_to_cartesian_kspace(self.__k_vect1)
         v2 = self.__tb.direct_to_cartesian_kspace(self.__k_vect2)
         v3 = self.__tb.direct_to_cartesian_kspace(self.__k_vect3)
-        k_volum = np.linalg.det(np.array([v1.T,v2.T,v3.T]))
-        delta_k = k_volum / (self.__integrate_grid[0] * self.__integrate_grid[1] * self.__integrate_grid[2])
-        const_integral =  delta_k * elem_charge_SI * elem_charge_SI / hbar_SI / (2 * np.pi)**3 * 1e8
+        k_volume = abs(np.linalg.det([v1, v2, v3]))
+        delta_k = k_volume / (self.__integrate_grid[0] * self.__integrate_grid[1] * self.__integrate_grid[2])
+        # Use the same charge Hall sign as in AHC.get_ahc.
+        const_integral = -delta_k * elem_charge_SI * elem_charge_SI / hbar_SI / (2 * np.pi)**3 * 1e8
 
         basis_num = self.__tb.basis_num
         omega_num = self.__omega_num
@@ -173,7 +174,7 @@ class ANC:
         output_path = self.output_path
         fermi_energy = self.__fermi_energy
         fermi_range = self.__fermi_range - fermi_energy
-        z_layer = self.__tb.lattice_vector[-1, -1] * self.__tb.lattice_constant
+        z_layer = abs(self.__tb.lattice_vector[-1, -1] * self.__tb.lattice_constant)
         script_path = os.path.join(output_path, 'plot_anc.py')
         with open(script_path, 'w') as f:
             plot_script = f"""
@@ -214,7 +215,8 @@ alpha_factor_2D = {z_layer} * 1e-8 # cm
 
 def anc_integral(energy_list, sigma, mu, T):
     f_occ = 1.0 / (1.0 + np.exp((energy_list - mu) / k_b / T))
-    y = f_occ * (1.0 - f_occ) * sigma * (energy_list - mu) / (k_b * T**2)
+    # Generalized Mott relation with e denoting the positive elementary charge.
+    y = -f_occ * (1.0 - f_occ) * sigma * (energy_list - mu) / (k_b * T**2)
     anc = simpson(y, x=energy_list)
 
     return anc
