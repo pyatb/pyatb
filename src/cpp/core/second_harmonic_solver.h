@@ -18,7 +18,8 @@ public:
         const double &eta,
         const int &omega_num,
         const double &domega,
-        const double &start_omega
+        const double &start_omega,
+        const double &scan_end
     );
 
     MatrixXcd get_second_harmonic(
@@ -45,6 +46,7 @@ private:
     int omega_num;
     double domega;
     double start_omega;
+    double scan_end;
     
 };
 

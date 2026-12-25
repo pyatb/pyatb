@@ -317,7 +317,8 @@ public:
     const float &fermi_energy,
     const int &total_kpoint_num,
     const MatrixXd &k_direct_coor,
-        py::array_t<std::complex<double>> &second_harmonic
+        py::array_t<std::complex<double>> &second_harmonic,
+        py::object scan_end
     );
     
     
