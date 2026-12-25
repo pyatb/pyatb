@@ -1234,13 +1234,17 @@ void interface_python::get_second_harmonic(
     const float &fermi_energy,
     const int &total_kpoint_num,
     const MatrixXd &k_direct_coor,
-    py::array_t<std::complex<double>> &second_harmonic
+    py::array_t<std::complex<double>> &second_harmonic,
+    py::object scan_end
 )
 {
     auto data = second_harmonic.mutable_unchecked<2>();
 
     second_harmonic_solver SHG;
-    SHG.set_parameters(method,eta,omega_num, domega, start_omega);
+    // Direct callers without an explicit window retain the original cutoff.
+    const double upper = scan_end.is_none() ? start_omega + omega_num * domega
+                                             : scan_end.cast<double>();
+    SHG.set_parameters(method, eta, omega_num, domega, start_omega, upper);
     
     MatrixXcd tem = SHG.get_second_harmonic(Base_Data, k_direct_coor, total_kpoint_num, fermi_energy);
     for (int i = 0; i < 27; ++i)
@@ -1429,7 +1433,10 @@ PYBIND11_MODULE(interface_python, m, py::mod_gil_not_used())
         .def("get_static_dielectric_function_by_kubo", &interface_python::get_static_dielectric_function_by_kubo)
         .def("get_shift_current", &interface_python::get_shift_current)
         .def("get_shift_current_n_m_pair", &interface_python::get_shift_current_n_m_pair)
-        .def("get_second_harmonic", &interface_python::get_second_harmonic)
+        .def("get_second_harmonic", &interface_python::get_second_harmonic,
+             py::arg("method"), py::arg("eta"), py::arg("omega_num"), py::arg("domega"),
+             py::arg("start_omega"), py::arg("fermi_energy"), py::arg("total_kpoint_num"),
+             py::arg("k_direct_coor"), py::arg("second_harmonic"), py::arg("scan_end") = py::none())
         .def("get_pockels", &interface_python::get_pockels)
         .def("get_second_order_static", &interface_python::get_second_order_static)
         .def("get_bcd", &interface_python::get_bcd)

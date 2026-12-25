@@ -5,6 +5,7 @@ from pyatb.integration import adaptive_integral
 from pyatb.integration import grid_integrate_3D
 from pyatb.tb import tb
 from pyatb.parallel import op_gather_numpy
+import math
 import numpy as np
 import os
 import shutil
@@ -33,11 +34,22 @@ class Second_Harmonic_Generation:
         self.__max_kpoint_num = tb.max_kpoint_num
         self.__tb_solver = tb.tb_solver
         self.__k_generator = None
-        self.__start_omega = omega[0]
-        self.__end_omega = omega[1]
-        self.__domega = domega
-        self.__omega_num = int((self.__end_omega - self.__start_omega) / domega ) + 1
-        
+        start, end = map(float, omega)
+        step = float(domega)
+        if not all(map(math.isfinite, (start, end, step))) or step <= 0 or end < start:
+            raise ValueError("SHG requires finite omega bounds in ascending order and positive domega")
+
+        # Count complete intervals. Allow a few ulps for subtraction and division
+        # so that e.g. (0.3 - 0.1) / 0.1 includes the final point.
+        intervals = (end - start) / step
+        nearest = round(intervals)
+        tolerance = 2 * np.finfo(float).eps * max(abs(start), abs(end))
+        if abs(start + nearest * step - end) <= tolerance:
+            intervals = nearest
+        self.__omega = start + step * np.arange(math.floor(intervals) + 1)
+        self.__domega = step
+        self.__end_omega = end
+
         self.__k_start = np.array([0.0, 0.0, 0.0], dtype=float)
         self.__k_vect1 = np.array([1.0, 0.0, 0.0], dtype=float)
         self.__k_vect2 = np.array([0.0, 1.0, 0.0], dtype=float)
@@ -147,28 +159,9 @@ class Second_Harmonic_Generation:
 
         timer.end('shg', 'calculate_shg')
         COMM.Barrier()
-    def __cal_shg(self, k_direct_coor):
-        k_direct_coor = np.array(k_direct_coor, dtype=float)  
-        E_min = self.__start_omega
-        E_max = self.__end_omega
-        E_num = self.__omega_num
-        delta_E = (E_max-E_min)/E_num
-        fermi_energy = self.fermi_energy
-        if k_direct_coor.shape[0]:
-            #print(self.__omega_num, delta_E, E_min, fermi_energy, k_direct_coor.shape[0],k_direct_coor)
-            #shg_values = self.__tb_solver.get_second_harmonic(self.__omega_num, delta_E, E_min, self.fermi_energy, k_direct_coor.shape[0],k_direct_coor)
-            
-            shg_values = self.__tb_solver.get_second_harmonic(self.__omega_num, delta_E, E_min, fermi_energy, k_direct_coor.shape[0],k_direct_coor)
-            
-            
-            return shg_values
-        else:
-            
-            return np.zeros([27,int(E_num)], dtype=complex)
+
     def get_shg(self,grid):
-        E_num = self.__omega_num
-        
-        
+        E_num = len(self.__omega)
         v1 = self.__tb.direct_to_cartesian_kspace(self.__k_vect1)
         v2 = self.__tb.direct_to_cartesian_kspace(self.__k_vect2)
         v3 = self.__tb.direct_to_cartesian_kspace(self.__k_vect3)
@@ -180,7 +173,6 @@ class Second_Harmonic_Generation:
         self.shg_3v =0
         
         
-        E_num = self.__omega_num
         COMM.Barrier()
         
         if self.__k_generator is None:
@@ -199,27 +191,13 @@ class Second_Harmonic_Generation:
             if RANK == 0:
                 self.kvec_d = ik
             if kpoint_num:
-                #tem_berry_curvature = self.__tb_solver.get_total_berry_curvature_fermi(ik_process.k_direct_coor_local, fermi_energy, method)
-                #shg_3v,shg_2000,shg_inter,shg_intra,shg_shift1,shg_shift2,shg_shift3
-                E_min = self.__start_omega
-                E_max = self.__end_omega
-                E_num = self.__omega_num
-                E_list = np.linspace(E_min,E_max,E_num)
-                fermi_energy = self.fermi_energy
-        
-                delta_E = (E_max-E_min)/E_num
-                
-                
-                data = self.__tb_solver.get_second_harmonic(self.method,self.__eta,self.__omega_num, delta_E, E_min, fermi_energy, kpoint_num,ik_process.k_direct_coor_local)
-                #print(data.shape)
+                tem_shg_3v = self.__tb_solver.get_second_harmonic(
+                    self.method, self.__eta, E_num, self.__domega, self.__omega[0],
+                    self.fermi_energy, kpoint_num, ik_process.k_direct_coor_local,
+                    scan_end=self.__end_omega,
+                )
                 if self.method == 1:
-                    data = data/E_list/E_list/E_list/(2*np.pi)**3
-                
-                
-                    
-                tem_shg_3v = data
-                
-                
+                    tem_shg_3v = tem_shg_3v / self.__omega / self.__omega / self.__omega / (2*np.pi)**3
             else:
                 tem_shg_3v = np.zeros([27,int(E_num)], dtype=complex)
                 
@@ -259,9 +237,17 @@ class Second_Harmonic_Generation:
         elif self.nspin == 4:
             factor = 1.0
 
+        # Keep the usual five decimals unless they would round away finer steps.
+        labels = []
+        for omega in self.__omega:
+            label = f"{omega:10.5f}"
+            if not math.isclose(float(label), omega, rel_tol=2 * np.finfo(float).eps):
+                label = str(float(omega))
+            labels.append(label)
+
         with open(os.path.join(output_path, 'shg_real.dat'), 'a+') as f:
-            for i_omega in range(self.__omega_num):
-                f.write("%10.5f"%(self.__start_omega + self.__domega * i_omega))
+            for i_omega, label in enumerate(labels):
+                f.write(label)
                 for a in range(3):
                     for b in range(3):
                         for c in range(3):
@@ -270,8 +256,8 @@ class Second_Harmonic_Generation:
                 f.write('\n')
 
         with open(os.path.join(output_path, 'shg_imag.dat'), 'a+') as f:
-            for i_omega in range(self.__omega_num):
-                f.write("%10.5f"%(self.__start_omega + self.__domega * i_omega))
+            for i_omega, label in enumerate(labels):
+                f.write(label)
                 for a in range(3):
                     for b in range(3):
                         for c in range(3):

@@ -44,11 +44,26 @@ MAIN = r"""int main(){
         auto fill=[&](MatrixXcd &x){ x.resize(N,N);for(int i=0;i<N;++i)for(int j=0;j<N;++j)x(i,j)={normal(gen),normal(gen)};};
         for(int a=0;a<3;++a){fill(r[a]);r[a]=(r[a]+r[a].adjoint()).eval()*0.5;r[a].diagonal().setZero();fill(v[a]);v[a]=(v[a]+v[a].adjoint()).eval()*0.5;}
         for(auto &x:dr)fill(x);
+        if (scenario == 0) {
+            // A nonintegral scan ends at 0.8 eV, not start + count * step (1 eV).
+            // Use one-point reference calls with the same transition cutoff.
+            for (int method : {0, 1}) {
+                auto scan = evaluate_precontract(E,v,r,dr,method,.05,2,.25,.5,0.0f,.8);
+                for (int i=0; i<2; ++i) {
+                    double w = .5 + i*.25;
+                    auto single = evaluate_official(E,v,r,dr,method,.05,1,.8-w,w,0.0f,.8);
+                    if (!single.allFinite() || !scan.col(i).isApprox(single.col(0), 1e-10)) {
+                        cerr << "SHG scan mismatch for method " << method << " at " << w << endl;
+                        return 4;
+                    }
+                }
+            }
+        }
         double dw=(4.0-0.001)/(W-1);
         auto t0=chrono::steady_clock::now();
-        auto old=evaluate_official(E,v,r,dr,0,.05,W,dw,.001,0.0f);
+        auto old=evaluate_official(E,v,r,dr,0,.05,W,dw,.001,0.0f,.001+W*dw);
         auto t1=chrono::steady_clock::now();
-        auto now=evaluate_precontract(E,v,r,dr,0,.05,W,dw,.001,0.0f);
+        auto now=evaluate_precontract(E,v,r,dr,0,.05,W,dw,.001,0.0f,.001+W*dw);
         auto t2=chrono::steady_clock::now();
         if(!old.allFinite() || !now.allFinite()){
             if(scenario!=5 || old.allFinite()!=now.allFinite()){cerr<<"Unexpected nonfinite "<<scenario<<endl;return 2;}
@@ -83,7 +98,7 @@ def main():
         code += "MatrixXcd evaluate_" + name + """(const VectorXd &eigenvalues,
             const array<MatrixXcd,3> &velocity_matrix, const array<MatrixXcd,3> &r_nm,
             const array<MatrixXcd,9> &d_r_nm, int method, double eta, int omega_num,
-            double domega, double start_omega, float fermi_energy) {
+            double domega, double start_omega, float fermi_energy, double scan_end) {
             int basis_num=eigenvalues.size(); MatrixXcd shg=MatrixXcd::Zero(27,omega_num);
         """ + body + "\nreturn shg;\n}\n"
     code += MAIN

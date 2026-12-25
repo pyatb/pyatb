@@ -9,7 +9,8 @@ void second_harmonic_solver::set_parameters(
     const double &eta,
     const int &omega_num,
     const double &domega,
-    const double &start_omega
+    const double &start_omega,
+    const double &scan_end
 )
 {
     this->method = method;
@@ -17,6 +18,7 @@ void second_harmonic_solver::set_parameters(
     this->omega_num = omega_num;
     this->domega = domega;
     this->start_omega = start_omega;
+    this->scan_end = scan_end;
 }
 
 
@@ -120,10 +122,9 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
             r_nm,
             d_r_nm);
     
-    const double range = 2;    
-    
-    
-    
+    const double range = 2;
+    const double scan_cutoff = scan_end + range;
+
     if (method == 0)
     {
     // Frequency-independent coefficients indexed by ordered (source, target) pairs.
@@ -135,7 +136,6 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
     // This is an algorithm-selection guard, not a denominator regularization.
     const double order_guard_eV = 1e-7;
     bool allow_precontract = true;
-    const double scan_cutoff = start_omega + omega_num * domega + range;
     for (int n=0; n<basis_num && allow_precontract; ++n)
     for (int m=0; m<basis_num && allow_precontract; ++m)
     for (int p=0; p<basis_num && allow_precontract; ++p)
@@ -173,7 +173,7 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
             
             double E_mn=E_m-E_n;
             
-            if ((f_n-f_m)!=0 && fabs(E_n-E_m)<((start_omega+omega_num*domega+range)*2.0))
+            if ((f_n-f_m)!=0 && fabs(E_n-E_m)<(scan_cutoff*2.0))
             {
             //if (fabs(E_m-E_n)<1.0)
             //{cout<<"intra,m,n"<<mband<<nband<<(E_m-E_n)<<endl;}
@@ -212,10 +212,9 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
                 const double midpoint = 2.0 * E_p - E_n - E_m;
                 if (allow_precontract && std::abs(midpoint) >= precontract_threshold_eV)
                 {
-                    const double cutoff = start_omega + omega_num * domega + range;
-                    const bool branch_two = (f_n-f_m)!=0 && std::abs(E_n-E_m)<2.0*cutoff;
-                    const bool branch_pn = (f_p-f_n)!=0 && std::abs(E_n-E_p)<cutoff;
-                    const bool branch_mp = (f_m-f_p)!=0 && std::abs(E_p-E_m)<cutoff;
+                    const bool branch_two = (f_n-f_m)!=0 && std::abs(E_n-E_m)<2.0*scan_cutoff;
+                    const bool branch_pn = (f_p-f_n)!=0 && std::abs(E_n-E_p)<scan_cutoff;
+                    const bool branch_mp = (f_m-f_p)!=0 && std::abs(E_p-E_m)<scan_cutoff;
                     if (branch_two || branch_pn || branch_mp)
                     {
                         if (branch_two) active_pairs[nband*basis_num+mband]=1;
@@ -243,7 +242,7 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
 
                 
                     
-                if ((f_n-f_m)!=0&& fabs(E_n-E_m)<(start_omega+omega_num*domega+range)*2.0)    
+                if ((f_n-f_m)!=0&& fabs(E_n-E_m)<scan_cutoff*2.0)
                 {
                 
                 for(int number = 0; number<omega_num;number++)
@@ -257,7 +256,7 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
                     shg(direction1*9+direction2*3+direction3,number) += r_nm[direction1](nband, mband)*(r_nm[direction2](mband, pband)*r_nm[direction3](pband, nband)+r_nm[direction3](mband, pband)*r_nm[direction2](pband, nband))/(E_p*2.0-E_n-E_m)*((f_n-f_m)/(E_m-E_n-2.0*omega));}}}
                 }}    
                     
-                if ((f_p-f_n)!=0&& fabs(E_n-E_p)<(start_omega+omega_num*domega+range))
+                if ((f_p-f_n)!=0&& fabs(E_n-E_p)<scan_cutoff)
                 {
                 
                 for(int number = 0; number<omega_num;number++)
@@ -270,7 +269,7 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
                     {
                     shg(direction1*9+direction2*3+direction3,number) += r_nm[direction1](nband, mband)*(r_nm[direction2](mband, pband)*r_nm[direction3](pband, nband)+r_nm[direction3](mband, pband)*r_nm[direction2](pband, nband))/2.0/(E_p*2.0-E_n-E_m)*((f_p-f_n)/(E_p-E_n-omega));}}}
                 }}    
-                if ((f_m-f_p)!=0&& fabs(E_p-E_m)<(start_omega+omega_num*domega+range))
+                if ((f_m-f_p)!=0&& fabs(E_p-E_m)<scan_cutoff)
                 {
                 
                 for(int number = 0; number<omega_num;number++)
@@ -342,7 +341,7 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
                 {f_k = 1;}
                 
                         
-              if((f_i-f_k)!=0&&(fabs(E_k-E_i)<(start_omega+omega_num*domega+range)||fabs(E_j-E_i)<2.0*(start_omega+omega_num*domega+range)))
+              if((f_i-f_k)!=0&&(fabs(E_k-E_i)<scan_cutoff||fabs(E_j-E_i)<2.0*scan_cutoff))
               {
               for(int number = 0; number<omega_num;number++)
                 {complex<double> omega = start_omega+number*domega+IMAG_UNIT*eta;
@@ -360,7 +359,7 @@ MatrixXcd second_harmonic_solver::get_second_harmonic_ik(
                     (2.0*omega-(E_j-E_i))/(omega-(E_k-E_i))
                     ;}}}}
               }
-              if((f_j-f_k)!=0&&(fabs(E_j-E_k)<(start_omega+omega_num*domega+range)||fabs(E_j-E_i)<2.0*(start_omega+omega_num*domega+range)))
+              if((f_j-f_k)!=0&&(fabs(E_j-E_k)<scan_cutoff||fabs(E_j-E_i)<2.0*scan_cutoff))
               {
               for(int number = 0; number<omega_num;number++)
                 {complex<double> omega = start_omega+number*domega+IMAG_UNIT*eta;

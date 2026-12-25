@@ -216,9 +216,13 @@ class solver:
 
         return shift_current
     
-    def get_second_harmonic(self, method,eta,omega_num, domega, start_omega, fermi_energy, total_kpoint_num,k_direct_coor):
+    def get_second_harmonic(self, method, eta, omega_num, domega, start_omega, fermi_energy,
+                            total_kpoint_num, k_direct_coor, scan_end=None):
         second_harmonic = np.zeros([27, omega_num], dtype=complex)
-        self.tb_solver.get_second_harmonic(method,eta,omega_num, domega, start_omega, fermi_energy, total_kpoint_num,k_direct_coor, second_harmonic)
+        self.tb_solver.get_second_harmonic(
+            method, eta, omega_num, domega, start_omega, fermi_energy,
+            total_kpoint_num, k_direct_coor, second_harmonic, scan_end,
+        )
         return second_harmonic
     
     def get_pockels(self,omega_num, domega, start_omega, fermi_energy, omega1,total_kpoint_num,k_direct_coor):

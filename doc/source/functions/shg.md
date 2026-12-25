@@ -75,9 +75,13 @@ SHG
 }
 ```
 
-`omega`: To set the energy range for the SHG, you can adjust it. the unit is eV.
+`omega` gives the start and upper bound in eV. Equal bounds select one frequency.
+The upper bound also sets the transition cutoff window, even if the last sample falls below it.
 
-`domega`: Specifies the energy interval of the omega.
+`domega` is a positive step in eV. The solver, method 1 normalization and both output
+files use `start + i * domega` for integer indices starting at zero. Include the upper
+bound when reached within floating-point roundoff. Otherwise stop at the last full
+step. For example, `omega 0.5 1.4` with `domega 0.25` samples 0.5, 0.75, 1.0 and 1.25 eV.
 
 `grid`: Specifies the uniform k-point grid used to calculate the SHG.
 
