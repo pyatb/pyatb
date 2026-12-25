@@ -49,6 +49,8 @@ class Second_Harmonic_Generation:
         self.__omega = start + step * np.arange(math.floor(intervals) + 1)
         self.__domega = step
         self.__end_omega = end
+        # The CLI supplies method here. Check before setting up the output directory.
+        self._validate_method_grid(kwarg.get("method"))
 
         self.__k_start = np.array([0.0, 0.0, 0.0], dtype=float)
         self.__k_vect1 = np.array([1.0, 0.0, 0.0], dtype=float)
@@ -136,7 +138,15 @@ class Second_Harmonic_Generation:
         self.__kpoint_mode = 'mp'
         self.__k_generator = kpoint_generator.mp_generator(self.__max_kpoint_num, k_start, k_vect1, k_vect2, k_vect3, mp_grid)
 
+    def _validate_method_grid(self, method):
+        # Include cancellation roundoff when a scan crosses zero, e.g. -0.3 + 3*0.1.
+        if method == 1:
+            tol = 4 * np.finfo(float).eps * abs(self.__omega[0])
+            if np.any(np.abs(self.__omega) <= tol):
+                raise ValueError("SHG method 1 does not support zero frequency")
+
     def calculate_shg(self,method,grid,**kwarg):
+        self._validate_method_grid(method)
         COMM.Barrier()
         timer.start('shg', 'calculate_shg')
         self.method = method
@@ -283,8 +293,8 @@ a = 'x'
 b = 'y'
 c = 'z'
 
-shg_real = np.loadtxt('shg_real.dat', dtype=float)
-shg_imag = np.loadtxt('shg_imag.dat', dtype=float)
+shg_real = np.loadtxt('shg_real.dat', dtype=float, ndmin=2)
+shg_imag = np.loadtxt('shg_imag.dat', dtype=float, ndmin=2)
 
 d_label = {{
     'x' : 0,
@@ -323,15 +333,17 @@ def set_fig(fig, ax, bwidth=1.0, width=1, mysize=10):
 
 set_fig(fig, ax)
 
-ax.plot(omega, plot_shg_real, color='blue', label='Real')
-ax.plot(omega, plot_shg_imga, color='orange', label='Imag')
-ax.plot(omega, np.sqrt(plot_shg_real**2 + plot_shg_imga**2), color='red', label='Norm')
+marker = 'o' if omega.size == 1 else None
+ax.plot(omega, plot_shg_real, color='blue', label='Real', marker=marker)
+ax.plot(omega, plot_shg_imga, color='orange', label='Imag', marker=marker)
+ax.plot(omega, np.sqrt(plot_shg_real**2 + plot_shg_imga**2), color='red', label='Norm', marker=marker)
 
 ax.axhline(0.0, color ="black", alpha = 1, lw = 1, linestyle='--')
 
 ax.set_xlabel(r'$\\hbar \\omega (eV)$')
 ax.set_ylabel(r'$\\chi^{{%s}}$ (nm/V)'%(a+b+c))
-ax.set_xlim(omega[0], omega[-1])
+if omega.size > 1:
+    ax.set_xlim(omega[0], omega[-1])
 ax.legend()
 
 plt.savefig('shg.pdf')    

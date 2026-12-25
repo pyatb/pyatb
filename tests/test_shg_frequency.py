@@ -58,3 +58,25 @@ def test_shg_grid(model, method, start, end, step, expected):
 def test_invalid_grid(model, start, end, step):
     with pytest.raises(ValueError):
         shg.Second_Harmonic_Generation(model, 0.05, 0, [start, end], step)
+
+
+@pytest.mark.parametrize("bounds,step", [
+    ([0, 0], 0.25), ([0, 1], 0.1), ([-0.5, 0.6], 0.25), ([-0.3, 0.3], 0.1),
+])
+def test_method1_zero_frequency(model, bounds, step):
+    with pytest.raises(ValueError, match="zero frequency"):
+        shg.Second_Harmonic_Generation(model, 0.05, 0, bounds, step, method=1)
+    calc = shg.Second_Harmonic_Generation(model, 0.05, 0, bounds, step)
+    with pytest.raises(ValueError, match="zero frequency"):
+        calc.calculate_shg(1, np.ones(3, dtype=int))
+
+
+@pytest.mark.parametrize("method,energy", [(0, 0.), (1, 1.)])
+def test_single_frequency_plot(model, monkeypatch, method, energy):
+    pytest.importorskip("matplotlib")
+    monkeypatch.setenv("MPLBACKEND", "Agg")
+    model.tb_solver.get_second_harmonic = Mock(return_value=np.ones((27, 1), complex))
+    calc = shg.Second_Harmonic_Generation(model, 0.05, 0, [energy, energy], 0.25)
+    calc.calculate_shg(method, np.ones(3, dtype=int))
+    calc.print_plot_script()
+    assert (Path(calc.output_path) / "shg.pdf").stat().st_size > 0

@@ -76,6 +76,7 @@ SHG
 ```
 
 `omega` gives the start and upper bound in eV. Equal bounds select one frequency.
+Method 1 divides by the cube of the sampled frequency. Its grid must exclude zero.
 The upper bound also sets the transition cutoff window, even if the last sample falls below it.
 
 `domega` is a positive step in eV. The solver, method 1 normalization and both output
