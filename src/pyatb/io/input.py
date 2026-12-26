@@ -2,6 +2,7 @@ from pyatb import RANK, OUTPUT_PATH, timer
 from pyatb.io.default_input import function_switch, block_can_be_empty, need_rR_matrix
 from pyatb.io.default_input import INPUT, parameter_options, parameter_multigroups, parameter_dependence
 from pyatb.constants import Ry_to_eV, Ang_to_Bohr
+from pyatb.kpt.kpoint_generator import validate_mp_grid
 
 import re
 import json
@@ -70,7 +71,8 @@ def get_block_data(block_name: str, file_block: dict):
         else:
             raise ValueError(block_name + ' is empty!')
 
-def get_general_parameter(parameter_name: str, default: None, data: None, parameter_names=None):
+def get_general_parameter(parameter_name: str, default: None, data: None, parameter_names=None,
+                          *, positive_grid=False):
     """ 
     Extract information with the parameter_name from data.
 
@@ -81,6 +83,18 @@ def get_general_parameter(parameter_name: str, default: None, data: None, parame
     """
     for index, value in enumerate(data):
         if value == parameter_name:
+            if positive_grid:
+                known = set(parameter_names or [])
+                tokens = []
+                for token in data[index + 1:]:
+                    if token in known:
+                        break
+                    tokens.append(token)
+                try:
+                    divisions = tuple(map(int, tokens))
+                except ValueError as exc:
+                    raise ValueError(f"{parameter_name} must contain exactly three positive integers") from exc
+                return list(validate_mp_grid(divisions, name=parameter_name))
             if default[1] == 1:
                 return default[0](data[index+1])
             elif default[1] == -1:
@@ -155,7 +169,10 @@ def update_INPUT(input_filename):
             for i in block_parameters.keys():
                 if i not in parameter_multigroups and i not in parameter_dependence:
                     block_parameters[i][-1] = get_general_parameter(
-                        i, block_parameters[i], block_data, block_parameters.keys()
+                        i, block_parameters[i], block_data, block_parameters.keys(),
+                        positive_grid=(block_name, i) in {
+                            ("OPTICAL_CONDUCTIVITY", "grid"), ("BAND_STRUCTURE", "mp_grid"),
+                        },
                     )
 
             # search multigroups parameters

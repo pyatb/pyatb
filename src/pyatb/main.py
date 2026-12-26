@@ -1,18 +1,25 @@
-from pyatb import initialize_runtime
+from pyatb import initialize_runtime, COMM, SIZE, RANK
 
-initialize_runtime()
+try:
+    initialize_runtime()
+except BaseException:
+    if SIZE > 1:
+        COMM.Abort(1)
+    raise
 
 from pyatb import RANK, INPUT_PATH, OUTPUT_PATH, RUNNING_LOG, timer
 from pyatb.fermi.fat_band import Fat_Band
 from pyatb.io import read_input
+from pyatb.io.backend import validate_backend, validate_mpi_backend
 from pyatb.tb import tb
 from pyatb.tb import multiXR
-from pyatb.io.abacus_read_xr import abacus_readHR, abacus_readSR, abacus_readrR
+from pyatb.io.abacus_read_xr import abacus_readHR, abacus_readSR, abacus_readrR, _align_abacus_R
 from pyatb.io.wannier90_read_tb import wannier90_readHR, wannier90_readTB
 from pyatb.fermi import *  
 from pyatb.berry import *
 from pyatb.transport import *
 import os
+import sys
 
 
 def _cohp_parameters_with_default_input(cohp_parameters, input_path):
@@ -22,11 +29,15 @@ def _cohp_parameters_with_default_input(cohp_parameters, input_path):
     return parameters
 
 
-def main():
+def _main():
+    backend = os.environ.get("PYATB_BACKEND", "cpu")
+    validate_mpi_backend(backend, COMM, SIZE)
+
     # get user INPUT
     INPUT, function_switch, bool_need_rR = read_input(os.path.join(INPUT_PATH, 'Input'))
 
     input_parameters = INPUT['INPUT_PARAMETERS']
+    validate_backend(backend, INPUT, function_switch)
     nspin = input_parameters['nspin']
     lattice_constant = INPUT['LATTICE']['lattice_constant']
     lattice_vector = INPUT['LATTICE']['lattice_vector']
@@ -52,6 +63,17 @@ def main():
 
         if bool_need_rR:
             rR = abacus_readrR(**input_parameters)
+        # H/S/rR may omit different all-zero R blocks in ABACUS CSR output.
+        matrices = [HR, SR] if nspin != 2 else [HR_up, HR_dn, SR]
+        if bool_need_rR:
+            matrices.extend(rR)
+        aligned = _align_abacus_R(*matrices)
+        if nspin != 2:
+            HR, SR = aligned[:2]
+            rR = aligned[2:]
+        else:
+            HR_up, HR_dn, SR = aligned[:3]
+            rR = aligned[3:]
     elif package == 'WANNIER90':
         if nspin == 2:
             raise ValueError('WANNIER90 only for nspin = 1 or 4 !')
@@ -66,6 +88,9 @@ def main():
         isSparse = False
     else:
         isSparse = True
+
+    if backend == "cuda" and function_switch["BAND_STRUCTURE"]:
+        validate_backend(backend, INPUT, function_switch, basis_num=HR.basis_num)
 
     if nspin != 2:
         m_tb.set_solver_HSR(HR, SR, isSparse)
@@ -103,10 +128,10 @@ def main():
     if function_switch['BAND_STRUCTURE']:
         band_structure_parameters = INPUT['BAND_STRUCTURE']
         wf_collect = band_structure_parameters['wf_collect']
-        cal_BS = Band_Structure(m_tb, wf_collect)
+        cal_BS = Band_Structure(m_tb, wf_collect, backend=backend)
         fermi_energy = input_parameters['fermi_energy']
         cal_BS.calculate_band_structure(fermi_energy=fermi_energy, **band_structure_parameters)
-        if RANK == 0:
+        if RANK == 0 and backend == "cpu":
             cal_BS.print_plot_script()
 
     if function_switch['BANDUNFOLDING']:
@@ -315,6 +340,20 @@ def main():
     if RANK == 0:
         timer.print_all()
         timer.program_end()
+
+
+def main():
+    # A failure before the optical solver (Input/CSR reading or output setup)
+    # must also stop peers already waiting in native MPI collectives.
+    try:
+        return _main()
+    except BaseException as exc:
+        try:
+            print(f"pyATB rank={RANK} failed: {exc}", file=sys.stderr, flush=True)
+        finally:
+            if SIZE > 1:
+                COMM.Abort(1)
+        raise
 
 
 if __name__ == '__main__':
